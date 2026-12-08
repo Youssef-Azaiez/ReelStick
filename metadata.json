@@ -1,0 +1,6 @@
+{
+  "name": "StickReel Studio",
+  "description": "Studio de création de vidéos TikTok 9:16 animées en style stickman 2.5D avec génération d'histoire IA, voix off, sous-titres synchronisés et export vidéo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
