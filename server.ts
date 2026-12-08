@@ -1,27 +1,72 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  exportProjectToServerMp4,
+  selectScenesForExport,
+} from './src/engine/ffmpegExportEngine';
+import {
+  cancelGenerationJob,
+  regenerateSingleSceneImage,
+  regenerateSingleSceneVideo,
+  resumeGenerationJob,
+  startGenerationJob,
+} from './src/engine/jobOrchestrator';
+import { generateWordSyncedSrt } from './src/engine/subtitleEngine';
+import {
+  buildGenerationEstimate,
+  getProviderStatuses,
+  getVoiceProviderChain,
+} from './src/engine/videoGenerationEngine';
+import {
+  deleteServerProject,
+  getAssetFilePath,
+  getMediaAsset,
+  listGenerationJobs,
+  listMediaAssets,
+  listServerProjects,
+  loadGenerationJob,
+  loadServerProject,
+  saveServerProject,
+} from './src/providers/storage/diskStorage';
+import {
+  ConcurrencyGate,
+  createRateLimiter,
+  isSafeExternalMediaUrl,
+} from './src/server/security';
+import {
+  getLastGroqDiagnostic,
+  isGroqConfigured,
+  runGroqMinimalDiagnostic,
+} from './src/server/groqClient';
+import {
+  getCloudflareEnvPresence,
+  getLastCloudflareDiagnostic,
+  getLastCloudflarePreviewImage,
+  runCloudflareWorkersAiDiagnostic,
+} from './src/server/cloudflareClient';
+import { routeStructuredTextJson } from './src/server/textProviderRouter';
+import { FREE_MUSIC_ALLOWLIST, loadMusicBufferForExport } from './src/server/musicLoader';
+import { getGlobalUsageSummary } from './src/server/usageTracker';
+import { GenerationStepKey } from './src/types/jobs';
+import { CostMode, VisualStyle } from './src/types/story';
+import { VideoProject } from './src/types/video';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const heavyApiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
+const groqDiagLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 10 });
+const cloudflareDiagLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 6 });
+const exportConcurrencyGate = new ConcurrencyGate(2);
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
-
-// Dedicated v1beta client required for speechMetadata and speechConfig on Gemini 3.8 TTS
-const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
   httpOptions: {
     headers: {
       'User-Agent': 'aistudio-build',
@@ -272,8 +317,8 @@ app.post('/api/generate-idea', async (req, res) => {
         ? 1
         : Math.max(2, Math.min(4, Number(req.body?.targetMinutes) || 2));
 
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
+      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
     }
 
     const langLabel = language === 'fr' ? 'FRENCH' : 'ENGLISH';
@@ -294,29 +339,45 @@ Rules:
 - Include at least 1 sarcastic or funny visual contrast moment.
 - Return pure JSON with "title" and "story".`;
 
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              story: { type: Type.STRING },
+    const routed = await routeStructuredTextJson<Record<string, unknown>>({
+      task: 'narrative_idea',
+      groqTier: 'quality',
+      groqMaxTokens: 1600,
+      groqTemperature: 0.7,
+      groqSystemPrompt:
+        'You are a viral short-form narrative writer. Return ONLY a single valid JSON object with keys "title" (string) and "story" (string).',
+      groqUserPrompt: prompt,
+      validate: (c): c is Record<string, unknown> =>
+        Boolean(c && typeof c === 'object' && typeof (c as Record<string, unknown>).story === 'string' && ((c as Record<string, unknown>).story as string).trim().length > 40),
+      geminiFallback: async () => {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  story: { type: Type.STRING },
+                },
+                required: ['title', 'story'],
+              },
             },
-            required: ['title', 'story'],
-          },
-        },
-      }),
-    );
+          }),
+        );
+        return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      },
+    });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = routed.data;
     return res.json({
       title: String(parsed.title || 'Histoire virale'),
       story: String(parsed.story || ''),
+      provider: routed.provider,
+      model: routed.model,
     });
   } catch (err) {
     const { status, message } = extractApiError(err);
@@ -672,17 +733,18 @@ app.get('/api/scene-photo', async (req, res) => {
       return res.status(404).json({ error: 'Aucune image libre de droits trouvée pour ce thème.' });
     }
 
-    // Try up to 3 candidate URLs so a broken upstream host never degrades quality
+    // Try up to 3 candidate URLs strictly validated against the SSRF allowlist
     let buf: Buffer | null = null;
     let mime = 'image/jpeg';
-    for (const url of candidates.slice(0, 3)) {
+    for (const url of candidates.slice(0, 5)) {
+      if (!isSafeExternalMediaUrl(url)) continue;
       try {
         const imgResp = await fetch(url, { headers: { 'User-Agent': 'StickReelStudio/1.0' } });
         if (!imgResp.ok) continue;
         const ct = imgResp.headers.get('content-type') || '';
         if (!ct.startsWith('image/')) continue;
         const arr = Buffer.from(await imgResp.arrayBuffer());
-        if (arr.length < 4096) continue;
+        if (arr.length < 4096 || arr.length > 15 * 1024 * 1024) continue;
         buf = arr;
         mime = ct;
         break;
@@ -721,8 +783,8 @@ app.post('/api/translate-project', async (req, res) => {
     if (scenesInput.length === 0) {
       return res.status(400).json({ error: 'Aucun plan à traduire.' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
+      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
     }
 
     const targetLabel = targetLanguage === 'en' ? 'ENGLISH' : 'FRENCH';
@@ -734,48 +796,64 @@ app.post('/api/translate-project', async (req, res) => {
       propSecondaryText: String(s.prop?.secondaryText || ''),
     }));
 
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Adapt this viral TikTok stickman video into natural, punchy ${targetLabel} (keep identical scene IDs, energetic TikTok tone, plus a viral ${targetLabel} caption and 8-10 trending ${targetLabel} TikTok hashtags without #).
+    const translatePrompt = `Adapt this viral TikTok narrative video into natural, punchy ${targetLabel} (keep identical scene IDs, energetic TikTok tone, plus a viral ${targetLabel} caption and 8-10 thematic ${targetLabel} TikTok hashtags without #).
 Title: "${title}"
 Format: ${format}
 Scenes JSON:
-${JSON.stringify(compactInput)}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              caption: { type: Type.STRING },
-              hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
-              cliffhangerText: { type: Type.STRING },
-              scenes: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    beatLabel: { type: Type.STRING },
-                    narration: { type: Type.STRING },
-                    propPrimaryText: { type: Type.STRING },
-                    propSecondaryText: { type: Type.STRING },
-                    visualPrompt: { type: Type.STRING },
-                    visualKeywords: { type: Type.STRING },
+${JSON.stringify(compactInput)}`;
+
+    const routed = await routeStructuredTextJson<Record<string, unknown>>({
+      task: 'translation',
+      groqTier: 'fast',
+      groqMaxTokens: 3200,
+      groqTemperature: 0.35,
+      groqSystemPrompt:
+        'You are an idiomatic FR/EN film script translator. Return ONLY a single valid JSON object with keys: title (string), caption (string), hashtags (string[]), cliffhangerText (string), scenes (array of {id, beatLabel, narration, propPrimaryText, propSecondaryText, visualPrompt, visualKeywords}). Preserve exact scene IDs.',
+      groqUserPrompt: translatePrompt,
+      validate: (c): c is Record<string, unknown> =>
+        Boolean(c && typeof c === 'object' && Array.isArray((c as Record<string, unknown>).scenes) && ((c as Record<string, unknown>).scenes as unknown[]).length === compactInput.length),
+      geminiFallback: async () => {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: translatePrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  caption: { type: Type.STRING },
+                  hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  cliffhangerText: { type: Type.STRING },
+                  scenes: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        beatLabel: { type: Type.STRING },
+                        narration: { type: Type.STRING },
+                        propPrimaryText: { type: Type.STRING },
+                        propSecondaryText: { type: Type.STRING },
+                        visualPrompt: { type: Type.STRING },
+                        visualKeywords: { type: Type.STRING },
+                      },
+                      required: ['id', 'beatLabel', 'narration', 'propPrimaryText'],
+                    },
                   },
-                  required: ['id', 'beatLabel', 'narration', 'propPrimaryText'],
                 },
+                required: ['title', 'caption', 'hashtags', 'cliffhangerText', 'scenes'],
               },
             },
-            required: ['title', 'caption', 'hashtags', 'cliffhangerText', 'scenes'],
-          },
-        },
-      }),
-    );
+          }),
+        );
+        return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      },
+    });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = routed.data;
     return res.json({
       title: String(parsed.title || title),
       caption: String(parsed.caption || ''),
@@ -787,6 +865,8 @@ ${JSON.stringify(compactInput)}`,
           ? String(parsed.cliffhangerText || (targetLanguage === 'en' ? 'FOLLOW FOR PART 2' : 'ABONNE-TOI POUR LA PARTIE 2'))
           : '',
       scenes: Array.isArray(parsed.scenes) ? parsed.scenes : [],
+      provider: routed.provider,
+      model: routed.model,
     });
   } catch (err) {
     const { status, message } = extractApiError(err);
@@ -802,41 +882,67 @@ app.post('/api/generate-trends', async (req, res) => {
     const language = req.body?.language === 'en' ? 'en' : 'fr';
     const partLabel = String(req.body?.partLabel || '').slice(0, 40);
 
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
+      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
     }
 
     const langLabel = language === 'en' ? 'ENGLISH' : 'FRENCH';
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Generate a high-retention viral TikTok post description and 10 trending TikTok hashtags (without #) in ${langLabel} for this stickman animation video.
+    const trendsPrompt = `Generate a high-retention viral TikTok post description and 10 thematic discovery TikTok hashtags (without #) in ${langLabel} for this narrative video.
 Title: ${title}
 Part: ${partLabel || 'Full'}
 Story summary: ${story}
 
-Make the caption short, curiosity-provoking, and debate-triggering for TikTok comments. Mix broad viral TikTok discovery hashtags with hyper-relevant topic hashtags.`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              caption: { type: Type.STRING },
-              hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
-            },
-            required: ['caption', 'hashtags'],
-          },
-        },
-      }),
-    );
+Make the caption short, curiosity-provoking, and debate-triggering for TikTok comments. Mix broad discovery hashtags with hyper-relevant topic hashtags.`;
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const routed = await routeStructuredTextJson<Record<string, unknown>>({
+      task: 'tiktok_pack',
+      groqTier: 'fast',
+      groqMaxTokens: 600,
+      groqTemperature: 0.6,
+      groqSystemPrompt:
+        'You are a TikTok copywriter. Return ONLY a single valid JSON object with keys: caption (string) and hashtags (array of 8-10 strings without #).',
+      groqUserPrompt: trendsPrompt,
+      validate: (c): c is Record<string, unknown> =>
+        Boolean(c && typeof c === 'object' && typeof (c as Record<string, unknown>).caption === 'string' && Array.isArray((c as Record<string, unknown>).hashtags)),
+      geminiFallback: async () => {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: trendsPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  caption: { type: Type.STRING },
+                  hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['caption', 'hashtags'],
+              },
+            },
+          }),
+        );
+        return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      },
+    });
+
+    const parsed = routed.data;
+    const thematicHashtags = Array.isArray(parsed.hashtags)
+      ? parsed.hashtags.slice(0, 12).map((h: unknown) => String(h).replace(/^#+/, '').replace(/\s+/g, ''))
+      : [];
     return res.json({
       caption: String(parsed.caption || ''),
-      hashtags: Array.isArray(parsed.hashtags)
-        ? parsed.hashtags.slice(0, 12).map((h: unknown) => String(h).replace(/^#+/, '').replace(/\s+/g, ''))
-        : [],
+      hashtags: thematicHashtags,
+      thematicHashtags,
+      verifiedTrendingHashtags: [],
+      trendDataSource: 'thematic_suggestions_only',
+      provider: routed.provider,
+      model: routed.model,
+      trendNotice:
+        language === 'en'
+          ? 'AI thematic hashtag suggestions (no live TikTok Creative Center API connected — verify live trends before posting).'
+          : 'Suggestions thématiques IA (aucune API TikTok Creative Center temps réel connectée — vérifiez les tendances en direct avant publication).',
     });
   } catch (err) {
     const { status, message } = extractApiError(err);
@@ -854,8 +960,8 @@ app.post('/api/generate-hooks', async (req, res) => {
     if (!story && !currentHook) {
       return res.status(400).json({ error: 'Histoire requise pour générer des accroches.' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
+      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
     }
 
     const validCameras = new Set(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'whip_in', 'shake', 'dolly_push', 'static_punch']);
@@ -864,10 +970,7 @@ app.post('/api/generate-hooks', async (req, res) => {
       'paint_stroke', 'falling_plaque', 'speed_lines', 'thermometer_rise', 'confetti_gold', 'train_pass',
     ]);
 
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Create 3 distinct, scroll-stopping 0-to-3-second TikTok opening hooks for this stickman story in BOTH natural French and natural English.
+    const hooksPrompt = `Create 3 distinct, scroll-stopping 0-to-3-second TikTok opening hooks for this story in BOTH natural French and natural English.
 Title: ${title}
 Current opening line: ${currentHook}
 Story context: ${story}
@@ -877,38 +980,57 @@ Make the 3 hooks use 3 different viral angles:
 2. "Chiffre fou" (concrete surprising number/date/measurement)
 3. "Mystère immédiat" (open loop curiosity gap)
 
-Each spoken line MUST be 9 to 15 words (3 seconds spoken max), zero filler ("Today we'll see..." is banned), punchy and visual.`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              hooks: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    angle: { type: Type.STRING },
-                    narrationFr: { type: Type.STRING },
-                    narrationEn: { type: Type.STRING },
-                    beatLabelFr: { type: Type.STRING },
-                    beatLabelEn: { type: Type.STRING },
-                    camera: { type: Type.STRING },
-                    effect: { type: Type.STRING },
-                    reason: { type: Type.STRING, description: 'Short 1-sentence French explanation of why this hook stops scrolling.' },
+Each spoken line MUST be 9 to 15 words (3 seconds spoken max), zero filler ("Today we'll see..." is banned), punchy and visual.`;
+
+    const routed = await routeStructuredTextJson<Record<string, unknown>>({
+      task: 'viral_hooks',
+      groqTier: 'fast',
+      groqMaxTokens: 1100,
+      groqTemperature: 0.65,
+      groqSystemPrompt:
+        'You are a viral TikTok hook writer. Return ONLY a single valid JSON object with key "hooks" containing an array of 3 objects, each with: angle, narrationFr, narrationEn, beatLabelFr, beatLabelEn, camera (one of zoom_in|zoom_out|pan_left|pan_right|whip_in|shake|dolly_push|static_punch), effect (one of none|speed_lines|red_aura_cracks|confetti_gold|sweat_drop), reason (short French sentence).',
+      groqUserPrompt: hooksPrompt,
+      validate: (c): c is Record<string, unknown> =>
+        Boolean(c && typeof c === 'object' && Array.isArray((c as Record<string, unknown>).hooks) && ((c as Record<string, unknown>).hooks as unknown[]).length >= 2),
+      geminiFallback: async () => {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: hooksPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  hooks: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        angle: { type: Type.STRING },
+                        narrationFr: { type: Type.STRING },
+                        narrationEn: { type: Type.STRING },
+                        beatLabelFr: { type: Type.STRING },
+                        beatLabelEn: { type: Type.STRING },
+                        camera: { type: Type.STRING },
+                        effect: { type: Type.STRING },
+                        reason: { type: Type.STRING, description: 'Short 1-sentence French explanation of why this hook stops scrolling.' },
+                      },
+                      required: ['angle', 'narrationFr', 'narrationEn', 'beatLabelFr', 'beatLabelEn', 'camera', 'effect', 'reason'],
+                    },
                   },
-                  required: ['angle', 'narrationFr', 'narrationEn', 'beatLabelFr', 'beatLabelEn', 'camera', 'effect', 'reason'],
                 },
+                required: ['hooks'],
               },
             },
-            required: ['hooks'],
-          },
-        },
-      }),
-    );
+          }),
+        );
+        return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      },
+    });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = routed.data;
     const rawHooks = Array.isArray(parsed.hooks) ? parsed.hooks : [];
     const hooks = rawHooks.slice(0, 3).map((h: Record<string, any>, idx: number) => ({
       id: `hook_${idx + 1}_${Date.now()}`,
@@ -922,14 +1044,14 @@ Each spoken line MUST be 9 to 15 words (3 seconds spoken max), zero filler ("Tod
       reason: String(h.reason || '').slice(0, 140),
     }));
 
-    return res.json({ hooks });
+    return res.json({ hooks, provider: routed.provider, model: routed.model });
   } catch (err) {
     const { status, message } = extractApiError(err);
     return res.status(status).json({ error: message });
   }
 });
 
-// 7. Generate expressive TikTok storyteller Voiceover via Gemini 3.8 TTS (v1beta)
+// 7. Generate expressive TikTok storyteller Voiceover (Gemini 3.8 TTS -> automatic fallback Cloudflare MeloTTS)
 app.post('/api/tts', async (req, res) => {
   try {
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
@@ -939,98 +1061,50 @@ app.post('/api/tts', async (req, res) => {
     if (!text) {
       return res.status(400).json({ error: 'Texte de narration vide.' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+
+    const chain = getVoiceProviderChain(language);
+    if (chain.length === 0) {
+      return res.status(500).json({ error: 'Aucun fournisseur vocal configuré côté serveur.' });
     }
 
-    const stylePrompt =
-      language === 'fr'
-        ? 'Narrateur TikTok francophone ultra-dynamique, rythmé, captivant et légèrement théâtral, débit rapide et clair, sans pause inutile au début ni à la fin.'
-        : 'Energetic, fast-paced viral TikTok storyteller, warm expressive delivery with punchy comedic emphasis, crisp articulation, zero dead air at start or end.';
-
-    const response = await withRetry(() =>
-      ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: text.slice(0, 600),
-                speechMetadata: {
-                  style: stylePrompt,
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: voice,
-              },
-            },
-          },
-        },
-      }),
-    );
-
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return res.status(502).json({ error: 'Aucune donnée audio renvoyée par Gemini TTS.' });
+    let lastErr: unknown;
+    for (const provider of chain) {
+      try {
+        const out = await provider.synthesize({
+          text: text.slice(0, 600),
+          language,
+          voice,
+        });
+        return res.json({
+          audioBase64: out.buffer.toString('base64'),
+          mimeType: out.mimeType,
+          provider: out.provider,
+          model: out.model,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
     }
 
-    return res.json({
-      audioBase64: base64Audio,
-      mimeType: 'audio/wav',
-    });
+    const { status, message } = extractApiError(lastErr);
+    return res.status(status).json({ error: message });
   } catch (err) {
     const { status, message } = extractApiError(err);
     return res.status(status).json({ error: message });
   }
 });
 
-// 8. Royalty-Free Music Bank proxy + in-memory cache
-const FREE_MUSIC_ALLOWLIST: Record<string, string> = {
-  wagon_wheel: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wagon%20Wheel.mp3',
-  the_builder: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/The%20Builder.mp3',
-  run_amok: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Run%20Amok.mp3',
-  sneaky_snitch: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3',
-  investigations: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Investigations.mp3',
-  scheming_weasel: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Scheming%20Weasel%20faster.mp3',
-  hidden_agenda: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Hidden%20Agenda.mp3',
-  monkeys_spinning: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3',
-  minstrel_guild: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Minstrel%20Guild.mp3',
-  clash_defiant: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Clash%20Defiant.mp3',
-  volatile_reaction: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Volatile%20Reaction.mp3',
-  darkest_child: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Darkest%20Child.mp3',
-};
-
-const musicBufferCache = new Map<string, Buffer>();
-
+// 8. Royalty-Free Music Bank proxy (uses shared timeout-safe allowlisted musicLoader)
 app.get('/api/music/:trackId', async (req, res) => {
   try {
     const trackId = String(req.params.trackId || '').trim();
-    const upstreamUrl = FREE_MUSIC_ALLOWLIST[trackId];
-    if (!upstreamUrl) {
+    if (!FREE_MUSIC_ALLOWLIST[trackId]) {
       return res.status(404).json({ error: 'Piste musicale introuvable dans la banque gratuite.' });
     }
-
-    let audioBuffer = musicBufferCache.get(trackId);
+    const audioBuffer = await loadMusicBufferForExport(trackId);
     if (!audioBuffer) {
-      const upstream = await fetch(upstreamUrl, {
-        headers: { 'User-Agent': 'StickReelStudio/1.0' },
-      });
-      if (!upstream.ok) {
-        return res.status(502).json({ error: `Impossible de charger la piste (${upstream.status}).` });
-      }
-      const arrBuf = await upstream.arrayBuffer();
-      audioBuffer = Buffer.from(arrBuf);
-      musicBufferCache.set(trackId, audioBuffer);
+      return res.status(502).json({ error: 'Impossible de charger la piste audio gratuite.' });
     }
-
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Content-Length', String(audioBuffer.length));
     res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -1039,6 +1113,371 @@ app.get('/api/music/:trackId', async (req, res) => {
     const msg = err instanceof Error ? err.message : 'Erreur chargement musique gratuite.';
     return res.status(502).json({ error: msg });
   }
+});
+
+// ============================================================================
+// REELSTICK V2 — PROVIDERS, JOBS, PERSISTENT PROJECTS, MEDIA & FFMPEG MP4 API
+// ============================================================================
+
+const VALID_VISUAL_STYLES = new Set<VisualStyle>([
+  'cinematic_realism',
+  '3d_animation',
+  'illustrated',
+  'stickman_2_5d',
+]);
+const VALID_COST_MODES = new Set<CostMode>(['economy', 'smart', 'cinematic']);
+
+// V2.1 Provider status, transparent usage summary, Groq & Cloudflare diagnostics
+app.get('/api/providers/status', (_req, res) => {
+  return res.json({ providers: getProviderStatuses() });
+});
+
+app.get('/api/usage/summary', (_req, res) => {
+  return res.json({ usage: getGlobalUsageSummary() });
+});
+
+app.get('/api/providers/groq/diagnostic', (_req, res) => {
+  return res.json({
+    configured: isGroqConfigured(),
+    diagnostic: getLastGroqDiagnostic(),
+  });
+});
+
+app.post('/api/providers/groq/test', groqDiagLimiter, async (_req, res) => {
+  try {
+    const diagnostic = await runGroqMinimalDiagnostic();
+    return res.status(diagnostic.ok ? 200 : diagnostic.configured ? 502 : 200).json({ diagnostic });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erreur diagnostic Groq.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/providers/cloudflare/diagnostic', (_req, res) => {
+  return res.json({
+    env: getCloudflareEnvPresence(),
+    diagnostic: getLastCloudflareDiagnostic(),
+  });
+});
+
+app.post('/api/providers/cloudflare/test', cloudflareDiagLimiter, async (_req, res) => {
+  try {
+    const diagnostic = await runCloudflareWorkersAiDiagnostic();
+    return res
+      .status(diagnostic.ok ? 200 : diagnostic.accountIdPresent && diagnostic.apiTokenPresent ? 502 : 200)
+      .json({ diagnostic });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erreur diagnostic Cloudflare Workers AI.';
+    return res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/providers/cloudflare/test-preview', (_req, res) => {
+  const img = getLastCloudflarePreviewImage();
+  if (!img) {
+    return res.status(404).json({ error: 'Aucune image de test Cloudflare en mémoire.' });
+  }
+  res.setHeader('Content-Type', img.mimeType);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(img.buffer);
+});
+
+app.post('/api/estimate', (req, res) => {
+  const targetMinutes = Math.max(0.5, Math.min(20, Number(req.body?.targetMinutes) || 1));
+  const visualStyle: VisualStyle = VALID_VISUAL_STYLES.has(req.body?.visualStyle)
+    ? req.body.visualStyle
+    : 'cinematic_realism';
+  const costMode: CostMode = VALID_COST_MODES.has(req.body?.costMode)
+    ? req.body.costMode
+    : 'smart';
+  const languages: ('fr' | 'en')[] = Array.isArray(req.body?.languages)
+    ? req.body.languages.filter((l: unknown) => l === 'fr' || l === 'en')
+    : ['fr', 'en'];
+
+  return res.json({
+    estimate: buildGenerationEstimate({
+      targetMinutes,
+      visualStyle,
+      costMode,
+      languages: languages.length > 0 ? languages : ['fr', 'en'],
+    }),
+  });
+});
+
+// V2.2 Async 12-Step GenerationJob Orchestrator endpoints
+app.post('/api/jobs', heavyApiLimiter, (req, res) => {
+  try {
+    const synopsis = typeof req.body?.synopsis === 'string' ? req.body.synopsis.trim() : '';
+    if (synopsis.length < 15) {
+      return res.status(400).json({ error: 'Veuillez saisir un synopsis d’au moins 15 caractères.' });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
+    }
+
+    const targetMinutes = Math.max(0.5, Math.min(20, Number(req.body?.targetMinutes) || 1));
+    const visualStyle: VisualStyle = VALID_VISUAL_STYLES.has(req.body?.visualStyle)
+      ? req.body.visualStyle
+      : 'cinematic_realism';
+    const costMode: CostMode = VALID_COST_MODES.has(req.body?.costMode)
+      ? req.body.costMode
+      : 'smart';
+    const languages: ('fr' | 'en')[] = Array.isArray(req.body?.languages)
+      ? req.body.languages.filter((l: unknown) => l === 'fr' || l === 'en')
+      : ['fr', 'en'];
+    const primaryLanguage = req.body?.primaryLanguage === 'en' ? 'en' : 'fr';
+    const format = req.body?.format === 'full60' ? 'full60' : targetMinutes > 1 ? 'series' : 'full60';
+    const voice = VALID_VOICES.has(req.body?.voice) ? req.body.voice : 'Fenrir';
+    const musicTrackId = typeof req.body?.musicTrackId === 'string' ? req.body.musicTrackId : 'hidden_agenda';
+    const includeSubtitles = req.body?.includeSubtitles !== false;
+
+    const { job, project } = startGenerationJob({
+      synopsis,
+      targetMinutes,
+      visualStyle,
+      costMode,
+      languages: languages.length > 0 ? languages : ['fr', 'en'],
+      primaryLanguage,
+      format,
+      voice,
+      musicTrackId,
+      includeSubtitles,
+    });
+
+    return res.status(202).json({ job, project });
+  } catch (err) {
+    const { status, message } = extractApiError(err);
+    return res.status(status).json({ error: message });
+  }
+});
+
+app.get('/api/jobs', (_req, res) => {
+  return res.json({ jobs: listGenerationJobs().slice(0, 30) });
+});
+
+app.get('/api/jobs/:jobId', (req, res) => {
+  const job = loadGenerationJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Job introuvable.' });
+  const project = loadServerProject(job.projectId);
+  return res.json({ job, project });
+});
+
+app.post('/api/jobs/:jobId/cancel', (req, res) => {
+  const job = cancelGenerationJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Job introuvable.' });
+  return res.json({ job });
+});
+
+app.post('/api/jobs/:jobId/resume', (req, res) => {
+  const job = resumeGenerationJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Job introuvable.' });
+  return res.json({ job });
+});
+
+app.post('/api/jobs/:jobId/retry-step', (req, res) => {
+  const stepKey = typeof req.body?.stepKey === 'string' ? (req.body.stepKey as GenerationStepKey) : undefined;
+  const job = resumeGenerationJob(req.params.jobId, stepKey);
+  if (!job) return res.status(404).json({ error: 'Job introuvable.' });
+  return res.json({ job });
+});
+
+// V2.3 Server-Persisted Projects CRUD
+app.get('/api/projects', (_req, res) => {
+  const projects = listServerProjects();
+  return res.json({ projects });
+});
+
+app.get('/api/projects/:projectId', (req, res) => {
+  const project = loadServerProject(req.params.projectId);
+  if (!project) return res.status(404).json({ error: 'Projet introuvable.' });
+  return res.json({ project });
+});
+
+app.put('/api/projects/:projectId', (req, res) => {
+  const body = req.body as Partial<VideoProject>;
+  if (!body || !Array.isArray(body.scenes)) {
+    return res.status(400).json({ error: 'Structure de projet invalide.' });
+  }
+  const saved = saveServerProject({
+    ...(body as VideoProject),
+    id: req.params.projectId,
+  });
+  return res.json({ project: saved });
+});
+
+app.post('/api/projects/:projectId/duplicate', (req, res) => {
+  const orig = loadServerProject(req.params.projectId);
+  if (!orig) return res.status(404).json({ error: 'Projet introuvable.' });
+  const now = Date.now();
+  const copy: VideoProject = {
+    ...JSON.parse(JSON.stringify(orig)),
+    id: `proj_${now}_${crypto.randomBytes(3).toString('hex')}`,
+    title: `${orig.title} (Copie)`,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const saved = saveServerProject(copy);
+  return res.status(201).json({ project: saved });
+});
+
+app.delete('/api/projects/:projectId', (req, res) => {
+  const ok = deleteServerProject(req.params.projectId);
+  return res.json({ deleted: ok });
+});
+
+// V2.4 Reusable Assets & Controlled Media Streaming (no direct filesystem exposure)
+app.get('/api/assets', (req, res) => {
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  return res.json({ assets: listMediaAssets(projectId) });
+});
+
+app.get('/api/media/:assetId', (req, res) => {
+  const record = getMediaAsset(req.params.assetId);
+  if (!record) return res.status(404).json({ error: 'Ressource média introuvable.' });
+  const absPath = getAssetFilePath(record);
+  if (!absPath || !fs.existsSync(absPath)) {
+    return res.status(404).json({ error: 'Fichier média introuvable sur le disque.' });
+  }
+  const stat = fs.statSync(absPath);
+  const range = req.headers.range;
+
+  res.setHeader('Content-Type', record.mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="${record.filename}"`);
+  }
+
+  if (range) {
+    const match = /bytes=(\d+)-(\d*)/.exec(range);
+    if (match) {
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+      if (start < stat.size && start <= end) {
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        return fs.createReadStream(absPath, { start, end }).pipe(res);
+      }
+    }
+  }
+
+  res.setHeader('Content-Length', String(stat.size));
+  return fs.createReadStream(absPath).pipe(res);
+});
+
+// V2.5 Single-Scene Real Image & Video Regeneration (preserves all other scenes!)
+app.post('/api/projects/:projectId/scenes/:sceneId/regenerate-image', heavyApiLimiter, async (req, res) => {
+  try {
+    const customPrompt = typeof req.body?.customPrompt === 'string' ? req.body.customPrompt : undefined;
+    const result = await regenerateSingleSceneImage({
+      projectId: req.params.projectId,
+      sceneId: req.params.sceneId,
+      customPrompt,
+    });
+    return res.json(result);
+  } catch (err) {
+    const { status, message } = extractApiError(err);
+    return res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/projects/:projectId/scenes/:sceneId/regenerate-video', heavyApiLimiter, async (req, res) => {
+  try {
+    const customAnimationPrompt =
+      typeof req.body?.customAnimationPrompt === 'string' ? req.body.customAnimationPrompt : undefined;
+    const scene = await regenerateSingleSceneVideo({
+      projectId: req.params.projectId,
+      sceneId: req.params.sceneId,
+      customAnimationPrompt,
+    });
+    return res.json({ scene });
+  } catch (err) {
+    const { status, message } = extractApiError(err);
+    return res.status(status).json({ error: message });
+  }
+});
+
+// V2.6 Real Server-Side FFmpeg 1080x1920 H.264/AAC MP4 Export + FFprobe Verification
+app.post('/api/projects/:projectId/export-mp4', heavyApiLimiter, async (req, res) => {
+  try {
+    let project = loadServerProject(req.params.projectId);
+    if (!project && req.body?.project && Array.isArray(req.body.project.scenes)) {
+      project = saveServerProject({ ...(req.body.project as VideoProject), id: req.params.projectId });
+    }
+    if (!project) {
+      return res.status(404).json({ error: 'Projet introuvable pour l’export MP4.' });
+    }
+
+    const language = req.body?.language === 'en' ? 'en' : 'fr';
+    const chapterNumber =
+      typeof req.body?.chapterNumber === 'number' && req.body.chapterNumber >= 1
+        ? Math.floor(req.body.chapterNumber)
+        : undefined;
+    const includeSubtitles = req.body?.includeSubtitles !== false;
+    const includeMusic = req.body?.includeMusic !== false;
+    const resolution = req.body?.resolution === '720p' ? '720p' : '1080p';
+    const musicVolume = typeof req.body?.musicVolume === 'number' ? req.body.musicVolume : 0.16;
+
+    const musicBuffer = includeMusic
+      ? await loadMusicBufferForExport(project.musicTrackId)
+      : undefined;
+
+    const result = await exportConcurrencyGate.run(() =>
+      exportProjectToServerMp4({
+        project: project!,
+        language,
+        chapterNumber,
+        includeSubtitles,
+        includeMusic,
+        musicVolume,
+        musicBuffer,
+        resolution,
+      }),
+    );
+
+    return res.json({
+      downloadUrl: `${result.asset.url}?download=1`,
+      streamUrl: result.asset.url,
+      srtDownloadUrl: `${result.srtAsset.url}?download=1`,
+      asset: result.asset,
+      probe: result.probe,
+      sceneCount: result.sceneCount,
+      language: result.language,
+      chapterNumber: result.chapterNumber || null,
+    });
+  } catch (err) {
+    const { status, message } = extractApiError(err);
+    return res.status(status).json({ error: message });
+  }
+});
+
+// V2.7 Word-Synced SRT Download
+app.post('/api/projects/:projectId/export-srt', (req, res) => {
+  const project =
+    loadServerProject(req.params.projectId) ||
+    (req.body?.project && Array.isArray(req.body.project.scenes) ? (req.body.project as VideoProject) : null);
+  if (!project) return res.status(404).json({ error: 'Projet introuvable.' });
+
+  const language = req.body?.language === 'en' ? 'en' : 'fr';
+  const chapterNumber =
+    typeof req.body?.chapterNumber === 'number' && req.body.chapterNumber >= 1
+      ? Math.floor(req.body.chapterNumber)
+      : undefined;
+
+  const scenes = selectScenesForExport(project, chapterNumber);
+  let cursor = 0;
+  const entries = scenes.map((scene) => {
+    const loc = scene.localized?.[language];
+    const dur = Math.max(1.2, loc?.audioDurationSec || scene.audioDurationSec || scene.durationSec || 4);
+    const item = { startSec: cursor, durationSec: dur, scene };
+    cursor += dur;
+    return item;
+  });
+
+  const srt = generateWordSyncedSrt(entries, language);
+  return res.json({ srt, language, chapterNumber: chapterNumber || null });
 });
 
 async function startServer() {

@@ -133,6 +133,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   onRegenerateTrends,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const [copiedFull, setCopiedFull] = useState(false);
   const [copiedTags, setCopiedTags] = useState(false);
@@ -159,8 +160,30 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     renderFrame(ctx, project, currentTime, showSubtitles);
   }, [project, currentTime, showSubtitles, assetTick]);
 
-  const voiceCount = project.scenes.filter((s) => Boolean(s.audioBase64)).length;
+  // Synchronize real AI-generated video clip (<video>) when active scene has videoUrl
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !activeEntry?.scene.videoUrl) return;
+    const localT = Math.max(0, currentTime - activeEntry.startSec);
+    if (isPlaying) {
+      if (vid.paused) {
+        void vid.play().catch(() => {});
+      }
+      if (Math.abs(vid.currentTime - (localT % Math.max(1, vid.duration || 10))) > 0.45) {
+        vid.currentTime = localT % Math.max(1, vid.duration || 10);
+      }
+    } else {
+      if (!vid.paused) vid.pause();
+      if (Number.isFinite(vid.duration) && vid.duration > 0) {
+        vid.currentTime = localT % vid.duration;
+      }
+    }
+  }, [activeEntry, currentTime, isPlaying]);
+
+  const voiceCount = project.scenes.filter((s) => Boolean(s.audioUrl || s.audioBase64)).length;
   const svgCount = project.scenes.filter((s) => Boolean(s.customSvgUrl)).length;
+  const realImgCount = project.scenes.filter((s) => Boolean(s.imageUrl)).length;
+  const isStickmanMode = !project.visualStyle || project.visualStyle === 'stickman_2_5d';
   const activeMode: BackdropMode = project.backdropMode || 'ai_svg';
   const subStyle: SubtitleStyle = project.subtitleStyle || 'karaoke_gold';
   const subPos: SubtitlePosition = project.subtitlePosition || 'bottom';
@@ -242,49 +265,60 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           )}
         </div>
 
-        {/* Visual Backdrop Engine Bar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#131722] border border-white/8 rounded-lg">
-            {(
-              [
-                { id: 'ai_svg', label: 'IA 2.5D' },
-                { id: 'openverse_toon', label: 'Photo-Toon' },
-                { id: 'procedural', label: '3D' },
-              ] as { id: BackdropMode; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                disabled={isExporting}
-                onClick={() => onChangeBackdropMode(opt.id)}
-                className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  activeMode === opt.id
-                    ? 'bg-[#1D2333] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+        {/* Visual Mode Bar */}
+        {isStickmanMode ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#131722] border border-white/8 rounded-lg">
+              {(
+                [
+                  { id: 'ai_svg', label: 'IA 2.5D' },
+                  { id: 'openverse_toon', label: 'Photo-Toon' },
+                  { id: 'procedural', label: '3D' },
+                ] as { id: BackdropMode; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => onChangeBackdropMode(opt.id)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    activeMode === opt.id
+                      ? 'bg-[#1D2333] text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
-          {activeMode === 'ai_svg' && (
-            <button
-              type="button"
-              disabled={isGeneratingArt || isExporting}
-              onClick={onGenerateAllBackdrops}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300 hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="Générer des décors vectoriels 2.5D sur mesure pour chaque scène du texte"
-            >
-              {isGeneratingArt ? (
-                <Loader2 className="w-3 h-3 animate-spin text-[#FF4D3D]" />
-              ) : (
-                <ImageIcon className="w-3 h-3 text-[#FF4D3D]" />
-              )}
-              {svgCount > 0 ? `Décors ${svgCount}/${project.scenes.length}` : 'Générer décors IA'}
-            </button>
-          )}
-        </div>
+            {activeMode === 'ai_svg' && (
+              <button
+                type="button"
+                disabled={isGeneratingArt || isExporting}
+                onClick={onGenerateAllBackdrops}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+                title="Générer des décors vectoriels 2.5D sur mesure pour chaque scène du texte"
+              >
+                {isGeneratingArt ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-[#FF4D3D]" />
+                ) : (
+                  <ImageIcon className="w-3 h-3 text-[#FF4D3D]" />
+                )}
+                {svgCount > 0 ? `Décors ${svgCount}/${project.scenes.length}` : 'Générer décors IA'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <span className="font-medium capitalize">
+              Style : {(project.visualStyle || 'cinematic_realism').replace(/_/g, ' ')}
+            </span>
+            <span className="font-mono tabular-nums">
+              Images IA : {realImgCount}/{project.scenes.length}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 1-Minute Part Slicer Bar */}
@@ -348,14 +382,28 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
         </span>
       </div>
 
-      {/* 9:16 HD Canvas Viewport */}
-      <div className="relative w-full max-w-[360px] aspect-[9/16] rounded-xl overflow-hidden border border-white/12 bg-[#090B10] shadow-2xl shadow-black/50">
+      {/* 9:16 HD Canvas Viewport (with optional synchronized AI Video Clip layer) */}
+      <div className="relative w-full max-w-[360px] aspect-[9/16] rounded-xl overflow-hidden border border-slate-200 dark:border-white/12 bg-[#090B10] shadow-xl">
+        {activeEntry?.scene.videoUrl && (
+          <video
+            ref={videoRef}
+            key={activeEntry.scene.videoUrl}
+            src={activeEntry.scene.videoUrl}
+            muted
+            loop
+            playsInline
+            onClick={onTogglePlay}
+            className="absolute inset-0 w-full h-full object-cover cursor-pointer"
+          />
+        )}
         <canvas
           ref={canvasRef}
           width={CANVAS_W}
           height={CANVAS_H}
           onClick={onTogglePlay}
-          className="w-full h-full object-contain cursor-pointer block"
+          className={`relative w-full h-full object-contain cursor-pointer block ${
+            activeEntry?.scene.videoUrl ? 'opacity-0' : 'opacity-100'
+          }`}
         />
 
         {showTikTokOverlay && (
@@ -758,7 +806,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
                 <Hash className="w-3 h-3" />
-                Hashtags tendances ({project.hashtags.length})
+                Suggestions thématiques IA ({project.hashtags.length})
               </span>
               <button
                 type="button"
@@ -769,7 +817,11 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
               </button>
             </div>
             <p className="text-xs leading-relaxed text-sky-300/95 font-medium break-words select-all">
-              {formattedHashtags || '#fyp #viral #storytime #stickman'}
+              {formattedHashtags || '#storytime #histoire #cinema #recit'}
+            </p>
+            <p className="mt-2 text-[10px] leading-snug text-slate-500">
+              {project.publicationPack?.[project.language]?.trendNotice ||
+                'Suggestions thématiques IA (vérifiez les tendances TikTok en direct avant publication).'}
             </p>
           </div>
         </div>

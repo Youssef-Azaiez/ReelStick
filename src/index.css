@@ -1,18 +1,41 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --bg-page: #f8f9fb;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --border-subtle: #e2e8f0;
+  --accent: #ff4d3d;
+}
+
+html.dark {
+  --bg-page: #0b0d12;
+  --bg-card: #131722;
+  --bg-subtle: #1b2130;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --accent: #ff4d3d;
+}
+
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #0b0d12;
-    color: #f1f5f9;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
     letter-spacing: 0.005em;
+    -webkit-font-smoothing: antialiased;
   }
 
   h1,
@@ -28,7 +51,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom subtle scrollbars for studio panels */
+/* Clean subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -39,10 +62,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
-  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: rgba(148, 163, 184, 0.45);
 }

@@ -64,10 +64,14 @@ export function getOrLoadBackdropImage(url: string | undefined): HTMLImageElemen
 
 export async function preloadProjectBackdrops(project: VideoProject): Promise<void> {
   const mode: BackdropMode = project.backdropMode || 'ai_svg';
-  if (mode === 'procedural') return;
 
   const urls = new Set<string>();
   for (const scene of project.scenes) {
+    if (scene.imageUrl) {
+      urls.add(scene.imageUrl);
+      continue;
+    }
+    if (mode === 'procedural') continue;
     const u =
       mode === 'ai_svg'
         ? scene.customSvgUrl
@@ -503,41 +507,57 @@ export function renderFrame(
   ctx.scale(scale * transScale, scale * transScale);
   ctx.translate(-CANVAS_W / 2, -CANVAS_H / 2);
 
-  // 1. Thematic Backdrop: AI 2.5D Cel-Shaded SVG OR Openverse Photo-Toon OR Procedural 3D World
+  // 1. Visual Layer: V2 Real Generated Image OR Legacy Stickman 2.5D Backdrops
+  const isStickmanMode = !project.visualStyle || project.visualStyle === 'stickman_2_5d';
+  const realSceneImg = getOrLoadBackdropImage(scene.imageUrl);
   const mode: BackdropMode = project.backdropMode || 'ai_svg';
   const customImg =
-    mode === 'ai_svg'
-      ? getOrLoadBackdropImage(scene.customSvgUrl)
-      : mode === 'openverse_toon'
-        ? getOrLoadBackdropImage(scene.photoBackdropUrl)
-        : null;
+    realSceneImg ||
+    (isStickmanMode
+      ? mode === 'ai_svg'
+        ? getOrLoadBackdropImage(scene.customSvgUrl)
+        : mode === 'openverse_toon'
+          ? getOrLoadBackdropImage(scene.photoBackdropUrl)
+          : null
+      : null);
 
   if (customImg) {
-    drawCoverImage(ctx, customImg, mode === 'openverse_toon', progress);
-  } else {
+    drawCoverImage(ctx, customImg, !realSceneImg && mode === 'openverse_toon', progress);
+  } else if (isStickmanMode) {
     drawEnvironment(ctx, scene.environment, clampedTime, progress, scene.envVariant || 'default');
+  } else {
+    // Clean cinematic slate when a V2 visual-style scene has not yet received a generated raster image
+    const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    grad.addColorStop(0, '#0F172A');
+    grad.addColorStop(1, '#1E293B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
   }
 
-  // 1b. Ambient animated atmosphere (dust, embers, rain, bubbles, sparks, snow, sunbeams)
-  drawAmbientParticles(ctx, scene.ambientParticles, clampedTime);
-
-  // 2. Behind-character comic FX (ground cracks / aura)
-  if (scene.effect === 'red_aura_cracks') {
-    drawComicEffect(ctx, scene.effect, clampedTime, progress);
+  // 1b. Ambient animated atmosphere (subtle in real image modes, full in stickman mode)
+  if (isStickmanMode || scene.ambientParticles === 'dust' || scene.ambientParticles === 'sunbeams') {
+    drawAmbientParticles(ctx, scene.ambientParticles, clampedTime);
   }
 
-  // 3. Detailed Rigged 2D Pill-Stickmen characters with lip-sync & squash-and-stretch entrance
-  scene.characters.forEach((char, cIdx) => {
-    const charSpeech = cIdx === 0 ? speechAmp : 0;
-    drawStickman(ctx, char, clampedTime, localT, charSpeech);
-  });
+  if (isStickmanMode) {
+    // 2. Behind-character comic FX (ground cracks / aura)
+    if (scene.effect === 'red_aura_cracks') {
+      drawComicEffect(ctx, scene.effect, clampedTime, progress);
+    }
 
-  // 4. Diegetic props (newspapers, banners, falling plaque, thermometer, stopwatch, anthro sack)
-  drawDiegeticProp(ctx, scene.prop, clampedTime, progress);
+    // 3. Detailed Rigged 2D Pill-Stickmen characters with lip-sync & squash-and-stretch entrance
+    scene.characters.forEach((char, cIdx) => {
+      const charSpeech = cIdx === 0 ? speechAmp : 0;
+      drawStickman(ctx, char, clampedTime, localT, charSpeech);
+    });
 
-  // 5. Foreground comic FX (splinters, cannon blast, speed lines, gold confetti)
-  if (scene.effect !== 'red_aura_cracks') {
-    drawComicEffect(ctx, scene.effect, clampedTime, progress);
+    // 4. Diegetic props (newspapers, banners, falling plaque, thermometer, stopwatch, anthro sack)
+    drawDiegeticProp(ctx, scene.prop, clampedTime, progress);
+
+    // 5. Foreground comic FX (splinters, cannon blast, speed lines, gold confetti)
+    if (scene.effect !== 'red_aura_cracks') {
+      drawComicEffect(ctx, scene.effect, clampedTime, progress);
+    }
   }
 
   ctx.restore();
@@ -622,19 +642,30 @@ export function renderCoverFrame(
     return;
   }
 
-  // 1. Background world or custom thematic backdrop
+  // 1. Background world or V2 real image
+  const isStickmanMode = !project.visualStyle || project.visualStyle === 'stickman_2_5d';
+  const realSceneImg = getOrLoadBackdropImage(scene.imageUrl);
   const mode: BackdropMode = project.backdropMode || 'ai_svg';
   const customImg =
-    mode === 'ai_svg'
-      ? getOrLoadBackdropImage(scene.customSvgUrl)
-      : mode === 'openverse_toon'
-        ? getOrLoadBackdropImage(scene.photoBackdropUrl)
-        : null;
+    realSceneImg ||
+    (isStickmanMode
+      ? mode === 'ai_svg'
+        ? getOrLoadBackdropImage(scene.customSvgUrl)
+        : mode === 'openverse_toon'
+          ? getOrLoadBackdropImage(scene.photoBackdropUrl)
+          : null
+      : null);
 
   if (customImg) {
-    drawCoverImage(ctx, customImg, mode === 'openverse_toon');
-  } else {
+    drawCoverImage(ctx, customImg, !realSceneImg && mode === 'openverse_toon');
+  } else if (isStickmanMode) {
     drawEnvironment(ctx, scene.environment, 1.4, 0.45, scene.envVariant || 'default');
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    grad.addColorStop(0, '#0F172A');
+    grad.addColorStop(1, '#1E293B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
   }
 
   drawAmbientParticles(ctx, scene.ambientParticles, 1.4);
@@ -652,13 +683,15 @@ export function renderCoverFrame(
   ctx.fillStyle = botScrim;
   ctx.fillRect(0, 820, CANVAS_W, 460);
 
-  // 2. Expressive stickmen scaled slightly hero-size in lower center
-  scene.characters.forEach((char) => {
-    drawStickman(ctx, { ...char, scale: Math.min(1.42, char.scale * 1.12) }, 1.2, 1.0, 0.35);
-  });
+  // 2. Expressive stickmen scaled slightly hero-size in lower center (Stickman 2.5D mode only)
+  if (isStickmanMode) {
+    scene.characters.forEach((char) => {
+      drawStickman(ctx, { ...char, scale: Math.min(1.42, char.scale * 1.12) }, 1.2, 1.0, 0.35);
+    });
 
-  if (scene.effect !== 'none' && scene.effect !== 'red_aura_cracks') {
-    drawComicEffect(ctx, scene.effect, 1.2, 0.45);
+    if (scene.effect !== 'none' && scene.effect !== 'red_aura_cracks') {
+      drawComicEffect(ctx, scene.effect, 1.2, 0.45);
+    }
   }
 
   applyCinemaGrade(ctx, project.cinemaGrade || 'comic_vibrant');

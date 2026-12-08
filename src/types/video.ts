@@ -1,3 +1,7 @@
+import type { FinalMp4ExportMeta } from './jobs';
+import type { PublicationPack, WordTimestamp } from './media';
+import type { CostMode, QualityCheckResult, StoryAnalysis, StoryBible, VisualStyle } from './story';
+
 export type VideoLanguage = 'fr' | 'en';
 
 /**
@@ -185,6 +189,8 @@ export interface LocalizedSceneContent {
   propPrimaryText: string;
   propSecondaryText?: string;
   audioBase64?: string;
+  audioAssetId?: string;
+  audioUrl?: string;
   audioDurationSec?: number;
   /** Exact detected start of speech inside WAV clip (for 100% locked subtitle sync) */
   speechStartSec?: number;
@@ -192,6 +198,8 @@ export interface LocalizedSceneContent {
   speechEndSec?: number;
   /** 20Hz normalized loudness envelope (0..1) for real-time stickman lip-sync */
   speechEnvelope?: number[];
+  /** Word-level aligned timestamps for karaoke & SRT export */
+  wordTimestamps?: WordTimestamp[];
 }
 
 export interface LocalizedProjectMeta {
@@ -215,28 +223,53 @@ export interface VideoScene {
   effect: ComicEffect;
   prop: DiegeticProp;
   sfx: SfxType;
-  /** Thematic English visual description for custom AI 2.5D backdrop & Openverse lookup */
+  /** Rich untruncated English visual prompt tailored 100% to this scene (no 320-char cap) */
   visualPrompt?: string;
-  /** 2-4 concise English search keywords for free Openverse photo-toon API */
+  /** Dedicated animation / motion prompt for image-to-video generation */
+  animationPrompt?: string;
+  /** Structured V2 visual metadata from Story Engine */
+  requiredElements?: string[];
+  forbiddenElements?: string[];
+  characterIds?: string[];
+  locationId?: string;
+  cameraShot?: string;
+  lighting?: string;
+  mood?: string;
+  chapterNumber?: number;
+  /** 2-4 concise English search keywords for optional stock reference lookup */
   visualKeywords?: string;
   /** Ambient animated atmospheric particles matching the scene */
   ambientParticles?: AmbientParticles;
-  /** Generated custom thematic 2.5D SVG data URL (free Gemini vector illustration) */
+  /** Real generated raster image asset stored on server (Cinematic / 3D / Illustrated modes) */
+  imageAssetId?: string;
+  imageUrl?: string;
+  imageProvider?: string;
+  imageModel?: string;
+  imageQuality?: QualityCheckResult;
+  /** Real generated AI video clip asset stored on server (Image-to-Video) */
+  videoAssetId?: string;
+  videoUrl?: string;
+  videoProvider?: string;
+  videoDurationSec?: number;
+  /** Legacy Stickman 2.5D mode optional SVG backdrop */
   customSvgUrl?: string;
-  /** Proxied Creative Commons thematic photo URL from free Openverse API */
+  /** Legacy Openverse photo backdrop URL */
   photoBackdropUrl?: string;
   /** Special visual parameter */
   envVariant?: 'default' | 'pink_half' | 'pink_full' | 'hot_glow' | 'summer_heat' | 'cliffhanger';
   /** Marks a 1-minute episode cut boundary immediately after this scene */
   partBreakAfter?: boolean;
-  /** Active language base64 WAV returned by Gemini TTS */
+  /** Active language base64 WAV (optional in-memory cache) or server audio asset URL */
   audioBase64?: string;
+  audioAssetId?: string;
+  audioUrl?: string;
   /** Exact decoded audio duration in seconds */
   audioDurationSec?: number;
   /** Exact speech bounds inside WAV for 100% locked subtitle & lip-sync timing */
   speechStartSec?: number;
   speechEndSec?: number;
   speechEnvelope?: number[];
+  wordTimestamps?: WordTimestamp[];
   /** Dual-language synchronized scene content (FR + EN) */
   localized?: Partial<Record<VideoLanguage, LocalizedSceneContent>>;
 }
@@ -288,8 +321,25 @@ export interface VideoProject {
   hashtags: string[];
   language: VideoLanguage;
   format: VideoFormat;
-  /** Target total duration in minutes: 1 for full60, 2/3/4 for series */
+  /** Free target duration in minutes (1, 2, 3, 5, 10, or custom) */
   targetMinutes: number;
+  /** V2 selectable visual style (default: cinematic_realism) */
+  visualStyle?: VisualStyle;
+  /** V2 generation cost tier (economy | smart | cinematic) */
+  costMode?: CostMode;
+  /** V2 deep synopsis understanding & persistent Visual Bible */
+  storyAnalysis?: StoryAnalysis;
+  storyBible?: StoryBible;
+  /** V2 honest bilingual TikTok publication pack */
+  publicationPack?: PublicationPack;
+  /** Active async generation job ID if created via V2 orchestrator */
+  lastJobId?: string;
+  /** Whether burned-in subtitles are enabled by default for automatic MP4 rendering */
+  includeSubtitles?: boolean;
+  /** Verified final FFmpeg MP4 exports (FR / EN) produced by automatic production or Studio */
+  finalExports?: Partial<Record<VideoLanguage, FinalMp4ExportMeta>>;
+  /** Generated cover image URL (first scene or custom cover asset) */
+  coverImageUrl?: string;
   voice: VoiceName;
   musicStyle: MusicStyle;
   /** Selected track ID from FREE_MUSIC_TRACKS, 'custom', or 'none' */

@@ -244,12 +244,26 @@ export class StudioAudioEngine {
   }
 
   private async decodeSceneAudio(base64: string): Promise<AudioBuffer> {
-    const key = `${base64.length}:${base64.slice(0, 48)}`;
+    const key = `b64:${base64.length}:${base64.slice(0, 48)}`;
     const cached = this.voiceBufferCache.get(key);
     if (cached) return cached;
 
     const ctx = this.ensureContext();
     const decoded = await ctx.decodeAudioData(base64ToArrayBuffer(base64).slice(0));
+    this.voiceBufferCache.set(key, decoded);
+    return decoded;
+  }
+
+  private async decodeSceneAudioUrl(url: string): Promise<AudioBuffer> {
+    const key = `url:${url}`;
+    const cached = this.voiceBufferCache.get(key);
+    if (cached) return cached;
+
+    const ctx = this.ensureContext();
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`Audio fetch failed (${resp.status})`);
+    const arrBuf = await resp.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
     this.voiceBufferCache.set(key, decoded);
     return decoded;
   }
@@ -285,13 +299,20 @@ export class StudioAudioEngine {
 
     await Promise.all([
       ...entries.map(async (entry) => {
-        if (entry.scene.audioBase64 && entry.endSec > startOffsetSec) {
-          try {
-            const buf = await this.decodeSceneAudio(entry.scene.audioBase64);
+        if (entry.endSec <= startOffsetSec) return;
+        const loc = entry.scene.localized?.[project.language];
+        const url = loc?.audioUrl || entry.scene.audioUrl;
+        const b64 = loc?.audioBase64 || entry.scene.audioBase64;
+        try {
+          if (url) {
+            const buf = await this.decodeSceneAudioUrl(url);
             decodedClips.set(entry.scene.id, buf);
-          } catch {
-            // Skip invalid clip
+          } else if (b64) {
+            const buf = await this.decodeSceneAudio(b64);
+            decodedClips.set(entry.scene.id, buf);
           }
+        } catch {
+          // Skip invalid clip
         }
       }),
       (async () => {

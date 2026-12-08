@@ -109,6 +109,18 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
   const [packMessage, setPackMessage] = useState<string | null>(null);
   const [packError, setPackError] = useState<string | null>(null);
 
+  // V2 Server-side real FFmpeg MP4 Export state
+  const [isServerMp4Exporting, setIsServerMp4Exporting] = useState(false);
+  const [serverMp4Error, setServerMp4Error] = useState<string | null>(null);
+  const [serverMp4Outputs, setServerMp4Outputs] = useState<
+    Array<{
+      label: string;
+      downloadUrl: string;
+      srtDownloadUrl: string;
+      probe: { codecVideo: string; codecAudio: string; width: number; height: number; fps: number; durationSec: number; sizeBytes: number };
+    }>
+  >([]);
+
   const coverCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Reset defaults cleanly each time modal opens on a new project/part
@@ -252,6 +264,72 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
       );
     } finally {
       setIsExportingWav(false);
+    }
+  };
+
+  const handleServerMp4Export = async () => {
+    if (isServerMp4Exporting || selectedLanguages.length === 0) return;
+    setIsServerMp4Exporting(true);
+    setServerMp4Error(null);
+    setServerMp4Outputs([]);
+
+    const resolution = quality === 'hd30' ? '720p' : '1080p';
+    const tasks: Array<{ language: VideoLanguage; chapterNumber?: number; label: string }> = [];
+
+    for (const lang of selectedLanguages) {
+      const tag = lang.toUpperCase();
+      if (parts.length > 1 && exportAllParts) {
+        tasks.push({ language: lang, label: `Vidéo complète (${tag})` });
+        for (const seg of parts) {
+          tasks.push({
+            language: lang,
+            chapterNumber: seg.partNumber,
+            label: `Partie ${seg.partNumber}/${seg.totalParts} (${tag})`,
+          });
+        }
+      } else if (parts.length > 1 && activePartIndex !== null && parts[activePartIndex]) {
+        const seg = parts[activePartIndex];
+        tasks.push({
+          language: lang,
+          chapterNumber: seg.partNumber,
+          label: `Partie ${seg.partNumber}/${seg.totalParts} (${tag})`,
+        });
+      } else {
+        tasks.push({ language: lang, label: `Vidéo complète (${tag})` });
+      }
+    }
+
+    try {
+      const rendered: typeof serverMp4Outputs = [];
+      for (const task of tasks) {
+        const resp = await fetch(`/api/projects/${encodeURIComponent(project.id)}/export-mp4`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project,
+            language: task.language,
+            chapterNumber: task.chapterNumber,
+            includeSubtitles,
+            includeMusic: project.musicTrackId !== 'none',
+            resolution,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || `Échec export MP4 FFmpeg (${task.label}).`);
+        }
+        rendered.push({
+          label: task.label,
+          downloadUrl: data.downloadUrl,
+          srtDownloadUrl: data.srtDownloadUrl,
+          probe: data.probe,
+        });
+        setServerMp4Outputs([...rendered]);
+      }
+    } catch (err) {
+      setServerMp4Error(err instanceof Error ? err.message : 'Erreur export MP4 serveur.');
+    } finally {
+      setIsServerMp4Exporting(false);
     }
   };
 
@@ -570,11 +648,53 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                 </div>
               )}
 
+              {/* Real Server FFmpeg MP4 Results (FFprobe verified) */}
+              {serverMp4Error && (
+                <div className="px-4 py-3 rounded-lg bg-red-950/50 border border-red-500/30 text-xs text-red-200">
+                  {serverMp4Error}
+                </div>
+              )}
+
+              {serverMp4Outputs.length > 0 && (
+                <div className="bg-[#0B0D12] border border-emerald-500/30 rounded-xl p-4 space-y-2.5">
+                  <p className="text-xs font-semibold text-emerald-300">
+                    Fichiers MP4 vérifiés par FFprobe ({serverMp4Outputs.length})
+                  </p>
+                  <div className="divide-y divide-white/8">
+                    {serverMp4Outputs.map((out) => (
+                      <div key={out.downloadUrl} className="py-2 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white">{out.label}</p>
+                          <p className="text-[11px] font-mono text-slate-400">
+                            {out.probe.width}×{out.probe.height} · {out.probe.codecVideo.toUpperCase()}/{out.probe.codecAudio.toUpperCase()} · {out.probe.fps} fps · {out.probe.durationSec}s · {(out.probe.sizeBytes / (1024 * 1024)).toFixed(2)} Mo
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <a
+                            href={out.srtDownloadUrl}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 bg-white/8 hover:bg-white/14 rounded-lg transition-colors"
+                          >
+                            .SRT
+                          </a>
+                          <a
+                            href={out.downloadUrl}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold text-white bg-[#FF4D3D] hover:bg-[#E84132] rounded-lg transition-colors"
+                          >
+                            <Download className="w-3 h-3" />
+                            .MP4
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Footer CTA */}
-              <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/8">
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-white/8">
                 <button
                   type="button"
-                  disabled={isExporting}
+                  disabled={isExporting || isServerMp4Exporting}
                   onClick={onClose}
                   className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-40 transition-colors"
                 >
@@ -582,7 +702,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={isExporting || jobLabels.length === 0}
+                  disabled={isExporting || isServerMp4Exporting || jobLabels.length === 0}
                   onClick={() =>
                     onRunBatchExport({
                       languages: selectedLanguages,
@@ -591,16 +711,25 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                       includeSubtitles,
                     })
                   }
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-200 bg-white/10 hover:bg-white/16 disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  Export Canvas navigateur (WebM)
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting || isServerMp4Exporting || selectedLanguages.length === 0}
+                  onClick={() => void handleServerMp4Export()}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#FF4D3D] hover:bg-[#E84132] disabled:opacity-50 rounded-lg transition-colors"
                 >
-                  {isExporting ? (
+                  {isServerMp4Exporting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Download className="w-3.5 h-3.5" />
                   )}
-                  {isExporting
-                    ? 'Export en cours...'
-                    : `Lancer l’export (${jobLabels.length} vidéo${jobLabels.length > 1 ? 's' : ''})`}
+                  {isServerMp4Exporting
+                    ? 'Rendu FFmpeg MP4 en cours...'
+                    : 'Exporter MP4 Serveur (1080×1920 H.264)'}
                 </button>
               </div>
             </div>

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Clapperboard,
   CopyPlus,
   Download,
   Image as ImageIcon,
@@ -38,6 +39,7 @@ interface SceneInspectorProps {
   selectedSceneId: string;
   regeneratingSceneId: string | null;
   regeneratingArtSceneId: string | null;
+  regeneratingVideoSceneId?: string | null;
   isExporting: boolean;
   viralHooks: ViralHookOption[];
   isGeneratingHooks: boolean;
@@ -52,6 +54,7 @@ interface SceneInspectorProps {
   onUpdateCliffhanger: (text: string) => void;
   onRegenerateSceneVoice: (sceneId: string) => void;
   onRegenerateSceneArt: (sceneId: string) => void;
+  onRegenerateSceneVideo?: (sceneId: string) => void;
   onGenerateHooks: () => void;
   onApplyHook: (hook: ViralHookOption) => void;
 }
@@ -202,6 +205,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   selectedSceneId,
   regeneratingSceneId,
   regeneratingArtSceneId,
+  regeneratingVideoSceneId,
   isExporting,
   viralHooks,
   isGeneratingHooks,
@@ -216,6 +220,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
   onUpdateCliffhanger,
   onRegenerateSceneVoice,
   onRegenerateSceneArt,
+  onRegenerateSceneVideo,
   onGenerateHooks,
   onApplyHook,
 }) => {
@@ -467,8 +472,15 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                   </span>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                     {entry.durationSec.toFixed(1)}s
-                    {entry.scene.customSvgUrl ? ' · IA' : ''}
-                    {entry.scene.audioBase64 ? ' · Audio' : ''}
+                    {entry.scene.imageQuality
+                      ? ` · QA ${entry.scene.imageQuality.scores.totalScore}`
+                      : entry.scene.imageUrl
+                        ? ' · Img'
+                        : entry.scene.customSvgUrl
+                          ? ' · IA'
+                          : ''}
+                    {entry.scene.videoUrl ? ' · Vid' : ''}
+                    {entry.scene.audioUrl || entry.scene.audioBase64 ? ' · Audio' : ''}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 line-clamp-1">{entry.scene.narration}</p>
@@ -534,8 +546,24 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
                 ) : (
                   <ImageIcon className="w-3 h-3" />
                 )}
-                Décor
+                {project.visualStyle && project.visualStyle !== 'stickman_2_5d' ? 'Image IA' : 'Décor'}
               </button>
+              {onRegenerateSceneVideo && project.visualStyle && project.visualStyle !== 'stickman_2_5d' && (
+                <button
+                  type="button"
+                  onClick={() => onRegenerateSceneVideo(selectedScene.id)}
+                  disabled={regeneratingVideoSceneId === selectedScene.id || !selectedScene.imageAssetId}
+                  title="Animer cette image via Image-to-Video IA"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-white/8 hover:bg-white/14 disabled:opacity-45 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  {regeneratingVideoSceneId === selectedScene.id ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Clapperboard className="w-3 h-3" />
+                  )}
+                  Animer
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onRegenerateSceneVoice(selectedScene.id)}
@@ -554,6 +582,39 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
 
           {editorTab === 'scene' ? (
             <>
+              {/* V2 Multimodal Visual QA Score Summary */}
+              {selectedScene.imageQuality && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                    selectedScene.imageQuality.passed
+                      ? 'bg-emerald-950/25 border-emerald-500/25 text-emerald-200'
+                      : 'bg-amber-950/30 border-amber-500/30 text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-mono tabular-nums font-semibold">
+                    <span>
+                      Contrôle qualité visuel : {selectedScene.imageQuality.scores.totalScore}/100
+                    </span>
+                    <span>
+                      {selectedScene.imageQuality.passed
+                        ? 'Validé'
+                        : 'Correction manuelle recommandée'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] opacity-85 font-mono">
+                    Récit {selectedScene.imageQuality.scores.narrativeMatch}/30 · Perso{' '}
+                    {selectedScene.imageQuality.scores.characterConsistency}/20 · Décor{' '}
+                    {selectedScene.imageQuality.scores.settingMatch}/15 · Objets{' '}
+                    {selectedScene.imageQuality.scores.objectsMatch}/15
+                  </p>
+                  {selectedScene.imageQuality.issues.length > 0 && (
+                    <p className="text-[10px] opacity-90">
+                      Points à corriger : {selectedScene.imageQuality.issues.slice(0, 2).join(' ; ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] text-slate-400">
                   Narration & sous-titres ({project.language.toUpperCase()})
@@ -568,16 +629,33 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({
 
               <label className="flex flex-col gap-1">
                 <span className="text-[11px] text-slate-400">
-                  Description du décor thématique (IA 2.5D / Photo-Toon)
+                  Prompt visuel détaillé du plan (sans limite de 320 caractères)
                 </span>
-                <input
-                  type="text"
+                <textarea
+                  rows={3}
                   value={selectedScene.visualPrompt || ''}
                   onChange={(e) => onUpdateScene(selectedScene.id, { visualPrompt: e.target.value })}
-                  placeholder="Ex: medieval stone castle drawbridge at sunset..."
-                  className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#0B0D12] border border-white/10 rounded-lg focus:outline-none focus:border-[#FF4D3D] placeholder:text-slate-600"
+                  placeholder="Décrivez précisément l’action, les personnages, le décor, les objets et la lumière..."
+                  className="w-full px-2.5 py-2 text-xs text-slate-100 bg-[#0B0D12] border border-white/10 rounded-lg focus:outline-none focus:border-[#FF4D3D] placeholder:text-slate-600 resize-y"
                 />
               </label>
+
+              {project.visualStyle && project.visualStyle !== 'stickman_2_5d' && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-slate-400">
+                    Prompt d’animation vidéo IA (Image-to-Video)
+                  </span>
+                  <input
+                    type="text"
+                    value={selectedScene.animationPrompt || ''}
+                    onChange={(e) =>
+                      onUpdateScene(selectedScene.id, { animationPrompt: e.target.value })
+                    }
+                    placeholder="Ex: Slow dolly-in as dust motes drift through shafts of golden light..."
+                    className="px-2.5 py-1.5 text-xs text-slate-100 bg-[#0B0D12] border border-white/10 rounded-lg focus:outline-none focus:border-[#FF4D3D] placeholder:text-slate-600"
+                  />
+                </label>
+              )}
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1">
