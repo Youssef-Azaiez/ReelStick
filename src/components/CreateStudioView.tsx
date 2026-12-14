@@ -16,6 +16,7 @@ import { FREE_MUSIC_TRACKS } from '../data/musicLibrary';
 import { CostEstimateSummary } from '../types/jobs';
 import { CostMode, VisualStyle } from '../types/story';
 import { VideoLanguage, VoiceName } from '../types/video';
+import { CREATE_PROMPT_PLACEHOLDER, formatGenerationSummary } from './createDefaults';
 
 interface CreateStudioViewProps {
   synopsis: string;
@@ -136,7 +137,8 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
         targetMinutes,
         visualStyle,
         costMode,
-        languages: langs.length > 0 ? langs : ['fr', 'en'],
+        // Repli estimation : français seul, jamais les deux langues en surprise.
+        languages: langs.length > 0 ? langs : ['fr'],
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -173,7 +175,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
       </div>
 
       {/* Main Clean Revolut Card */}
-      <div className="bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] shadow-sm p-6 sm:p-8 space-y-7">
+      <div className="bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] shadow-sm p-4 sm:p-8 space-y-7">
         {/* 1. Synopsis Input */}
         <div>
           <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -202,18 +204,19 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
             rows={6}
             value={synopsis}
             onChange={(e) => onChangeSynopsis(e.target.value)}
-            placeholder="Décris ton histoire ou colle ton synopsis ici... Ex: En 1912, un horloger découvre un mécanisme caché sous une gare parisienne..."
+            placeholder={CREATE_PROMPT_PLACEHOLDER}
             className="w-full px-5 py-4 text-base sm:text-lg leading-relaxed rounded-2xl text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-[#0B0D12] border border-slate-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#FF4D3D]/25 focus:border-[#FF4D3D] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-y"
           />
-          <div className="mt-1.5 flex items-center justify-between text-xs text-slate-400">
+          <div className="mt-1.5 flex items-start justify-between gap-3 text-xs text-slate-400">
             <span>Une idée simple suffit. Plus elle est concrète, plus les scènes seront fidèles.</span>
-            <span className="font-mono tabular-nums">{synopsis.trim().length} car.</span>
+            {/* Compteur sur une ligne, même sur mobile étroit. */}
+            <span className="font-mono tabular-nums whitespace-nowrap shrink-0">{synopsis.trim().length} car.</span>
           </div>
         </div>
 
         {/* 2. Duration Selector */}
         <div>
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2.5">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
               Durée souhaitée
             </span>
@@ -517,6 +520,14 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
 
         </>
         )}
+
+        {/* Récapitulatif avant génération : aucun coût ne part en surprise. */}
+        <p
+          aria-live="polite"
+          className="text-center text-sm font-semibold text-slate-700 dark:text-slate-200"
+        >
+          {formatGenerationSummary(includeFr, includeEn, targetMinutes)}
+        </p>
 
         {/* Bouton principal unique du parcours prompt vers vidéo. */}
         <div className="pt-2">
