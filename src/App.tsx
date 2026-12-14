@@ -295,29 +295,83 @@ export default function App() {
     void refreshServerLibrary();
   }, [refreshServerLibrary]);
 
-  // Live poll active async 12-step job while running
+  // Real-time Server-Sent Events (SSE) stream for active async job, with automatic polling fallback
+  const activeJobId = activeJob?.jobId || '';
+  const isActiveJobRunning = activeJob?.status === 'running' || activeJob?.status === 'queued';
+
   useEffect(() => {
-    if (!activeJob) return;
-    if (activeJob.status !== 'running' && activeJob.status !== 'queued') return;
-    const timer = window.setInterval(async () => {
-      try {
-        const resp = await fetch(`/api/jobs/${encodeURIComponent(activeJob.jobId)}`);
-        if (!resp.ok) return;
-        const data = await resp.json();
-        if (data.job) setActiveJob(data.job);
-        if (data.project && Array.isArray(data.project.scenes) && data.project.scenes.length > 0) {
-          setProject(data.project);
-          setSelectedSceneId((prev) => prev || data.project.scenes[0]?.id || '');
-        }
-        if (data.job && data.job.status !== 'running' && data.job.status !== 'queued') {
-          void refreshServerLibrary();
-        }
-      } catch {
-        // Ignore transient poll errors
+    if (!activeJobId || !isActiveJobRunning) return;
+
+    let cancelled = false;
+    let fallbackTimer: number | null = null;
+    let eventSource: EventSource | null = null;
+
+    const stopAll = () => {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
       }
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activeJob, refreshServerLibrary]);
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
+    const applySnapshot = (data: { job?: GenerationJob; project?: VideoProject | null }) => {
+      if (cancelled) return;
+      if (data.job) setActiveJob(data.job);
+      if (data.project && Array.isArray(data.project.scenes) && data.project.scenes.length > 0) {
+        setProject(data.project);
+        setSelectedSceneId((prev) => prev || data.project?.scenes[0]?.id || '');
+      }
+      if (data.job && data.job.status !== 'running' && data.job.status !== 'queued') {
+        stopAll();
+        void refreshServerLibrary();
+      }
+    };
+
+    const startFallbackPolling = () => {
+      if (cancelled || fallbackTimer !== null) return;
+      fallbackTimer = window.setInterval(async () => {
+        try {
+          const resp = await fetch(`/api/jobs/${encodeURIComponent(activeJobId)}`);
+          if (!resp.ok) return;
+          const data = await resp.json();
+          applySnapshot(data);
+        } catch {
+          // Ignore transient poll errors
+        }
+      }, 2500);
+    };
+
+    if (typeof window !== 'undefined' && typeof window.EventSource !== 'undefined') {
+      try {
+        const es = new EventSource(`/api/jobs/${encodeURIComponent(activeJobId)}/stream`);
+        eventSource = es;
+        es.addEventListener('update', (evt) => {
+          try {
+            const parsed = JSON.parse((evt as MessageEvent).data);
+            applySnapshot(parsed);
+          } catch {
+            // Ignore malformed SSE frames
+          }
+        });
+        es.onerror = () => {
+          // If SSE disconnects transiently or proxy buffers it, ensure fallback polling keeps UI fresh
+          startFallbackPolling();
+        };
+      } catch {
+        startFallbackPolling();
+      }
+    } else {
+      startFallbackPolling();
+    }
+
+    return () => {
+      cancelled = true;
+      stopAll();
+    };
+  }, [activeJobId, isActiveJobRunning, refreshServerLibrary]);
 
   // Export studio modal & progress state
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -675,72 +729,100 @@ export default function App() {
   ): Promise<VideoProject> => {
     const updatedScenes: VideoScene[] = [...targetProject.scenes];
     let completed = 0;
+    let synthesizedCount = 0;
 
-    for (let i = 0; i < updatedScenes.length; i += 2) {
-      const batchIndices = [i, i + 1].filter((idx) => idx < updatedScenes.length);
-      await Promise.all(
-        batchIndices.map(async (idx) => {
-          const sc = updatedScenes[idx];
-          const textToSpeak = sc.localized?.[targetLang]?.narration || sc.narration;
-          const resp = await fetch('/api/tts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              text: textToSpeak,
-              voice: selectedVoice,
-              language: targetLang,
-            }),
-          });
-          const data = await resp.json();
-          if (!resp.ok) {
-            throw new Error(data.error || `Échec voix off (${targetLang.toUpperCase()}) plan ${idx + 1}.`);
-          }
-
-          const analysis = await analyzeWavAudio(data.audioBase64);
-          const prevLoc = sc.localized?.[targetLang];
-          const updatedLoc: LocalizedSceneContent = {
-            beatLabel: prevLoc?.beatLabel || sc.beatLabel,
-            narration: textToSpeak,
-            propPrimaryText: prevLoc?.propPrimaryText ?? sc.prop.primaryText,
-            propSecondaryText: prevLoc?.propSecondaryText ?? sc.prop.secondaryText,
-            audioBase64: data.audioBase64,
-            audioDurationSec: analysis.durationSec,
-            speechStartSec: analysis.speechStartSec,
-            speechEndSec: analysis.speechEndSec,
-            speechEnvelope: analysis.speechEnvelope,
-          };
-
-          const mergedScene: VideoScene = {
-            ...sc,
-            ...(applyToActiveFields
-              ? {
-                  audioBase64: data.audioBase64,
-                  audioDurationSec: analysis.durationSec,
-                  durationSec: analysis.durationSec,
-                  speechStartSec: analysis.speechStartSec,
-                  speechEndSec: analysis.speechEndSec,
-                  speechEnvelope: analysis.speechEnvelope,
-                }
-              : {}),
-            localized: {
-              ...(sc.localized || {}),
-              [targetLang]: updatedLoc,
-            },
-          };
-
-          updatedScenes[idx] = mergedScene;
-          completed += 1;
-          setProgressMessage(
-            `Voix off ${targetLang.toUpperCase()} : ${completed} / ${updatedScenes.length} plans`,
-          );
-
-          setProject((prev) => ({
-            ...prev,
-            voice: selectedVoice,
-            scenes: prev.scenes.map((item) => (item.id === sc.id ? mergedScene : item)),
-          }));
-        }),
+    for (let idx = 0; idx < updatedScenes.length; idx++) {
+      const sc = updatedScenes[idx];
+      const prevLoc = sc.localized?.[targetLang];
+      const alreadyHasAudio = Boolean(
+        prevLoc?.audioBase64 ||
+          prevLoc?.audioUrl ||
+          (applyToActiveFields && (sc.audioBase64 || sc.audioUrl)),
       );
+      if (alreadyHasAudio) {
+        completed += 1;
+        setProgressMessage(
+          `Voix off ${targetLang.toUpperCase()} : ${completed} / ${updatedScenes.length} plans`,
+        );
+        continue;
+      }
+
+      if (synthesizedCount > 0) {
+        // Smooth sequential pacing prevents hitting Gemini TTS per-minute bursts mid-video
+        await new Promise((r) => setTimeout(r, 900));
+      }
+
+      const textToSpeak = prevLoc?.narration || sc.narration;
+      let data: { audioBase64?: string; error?: string } | null = null;
+      let lastErrMsg = '';
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const resp = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: textToSpeak,
+            voice: selectedVoice,
+            language: targetLang,
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (resp.ok && json.audioBase64) {
+          data = json;
+          break;
+        }
+        lastErrMsg = json.error || `Échec voix off (${targetLang.toUpperCase()}) plan ${idx + 1}.`;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+
+      if (!data?.audioBase64) {
+        throw new Error(lastErrMsg || `Échec voix off (${targetLang.toUpperCase()}) plan ${idx + 1}.`);
+      }
+
+      const analysis = await analyzeWavAudio(data.audioBase64);
+      const updatedLoc: LocalizedSceneContent = {
+        beatLabel: prevLoc?.beatLabel || sc.beatLabel,
+        narration: textToSpeak,
+        propPrimaryText: prevLoc?.propPrimaryText ?? sc.prop.primaryText,
+        propSecondaryText: prevLoc?.propSecondaryText ?? sc.prop.secondaryText,
+        audioBase64: data.audioBase64,
+        audioDurationSec: analysis.durationSec,
+        speechStartSec: analysis.speechStartSec,
+        speechEndSec: analysis.speechEndSec,
+        speechEnvelope: analysis.speechEnvelope,
+      };
+
+      const mergedScene: VideoScene = {
+        ...sc,
+        ...(applyToActiveFields
+          ? {
+              audioBase64: data.audioBase64,
+              audioDurationSec: analysis.durationSec,
+              durationSec: analysis.durationSec,
+              speechStartSec: analysis.speechStartSec,
+              speechEndSec: analysis.speechEndSec,
+              speechEnvelope: analysis.speechEnvelope,
+            }
+          : {}),
+        localized: {
+          ...(sc.localized || {}),
+          [targetLang]: updatedLoc,
+        },
+      };
+
+      updatedScenes[idx] = mergedScene;
+      completed += 1;
+      synthesizedCount += 1;
+      setProgressMessage(
+        `Voix off ${targetLang.toUpperCase()} : ${completed} / ${updatedScenes.length} plans`,
+      );
+
+      setProject((prev) => ({
+        ...prev,
+        voice: selectedVoice,
+        scenes: prev.scenes.map((item) => (item.id === sc.id ? mergedScene : item)),
+      }));
     }
 
     const finalScenes =
@@ -771,7 +853,7 @@ export default function App() {
       setProject(switched);
       setLanguage(targetLang);
       setCurrentTime(0);
-      const voiceReady = switched.scenes.filter((s) => Boolean(s.audioBase64)).length;
+      const voiceReady = switched.scenes.filter((s) => Boolean(s.audioBase64 || s.audioUrl)).length;
       setNoticeMessage(
         voiceReady === switched.scenes.length
           ? `Version ${targetLang.toUpperCase()} active avec voix off synchronisée.`
@@ -1822,7 +1904,7 @@ export default function App() {
         workingProj = await ensureLanguageTranslated(workingProj, lang);
 
         const langView = applyLanguageView(workingProj, lang);
-        const missingAudio = !langView.scenes.every((s) => Boolean(s.audioBase64));
+        const missingAudio = !langView.scenes.every((s) => Boolean(s.audioBase64 || s.audioUrl));
         if (missingAudio) {
           setExportLabel(`Synthèse voix off ${lang.toUpperCase()}...`);
           const voicedView = await synthesizeLanguageVoiceover(langView, voice, lang, true);

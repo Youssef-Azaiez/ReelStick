@@ -216,9 +216,9 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
   const missingVoiceLangs = useMemo<VideoLanguage[]>(() => {
     return selectedLanguages.filter((lang) => {
       if (lang === project.language) {
-        return !project.scenes.every((s) => Boolean(s.audioBase64));
+        return !project.scenes.every((s) => Boolean(s.audioBase64 || s.audioUrl));
       }
-      return !project.scenes.every((s) => Boolean(s.localized?.[lang]?.audioBase64));
+      return !project.scenes.every((s) => Boolean(s.localized?.[lang]?.audioBase64 || s.localized?.[lang]?.audioUrl));
     });
   }, [selectedLanguages, project]);
 
@@ -335,7 +335,7 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
 
   if (!isOpen) return null;
 
-  const hasAnyVoiceInSegment = activeSegmentProject.scenes.some((s) => Boolean(s.audioBase64));
+  const hasAnyVoiceInSegment = activeSegmentProject.scenes.some((s) => Boolean(s.audioBase64 || s.audioUrl));
 
   return (
     <div
@@ -476,10 +476,10 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                       <p className="text-xs font-semibold">Version Française (FR)</p>
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         {project.language === 'fr'
-                          ? project.scenes.every((s) => Boolean(s.audioBase64))
+                          ? project.scenes.every((s) => Boolean(s.audioBase64 || s.audioUrl))
                             ? 'Voix off FR prête'
                             : 'Voix off FR synthétisée à l’export'
-                          : project.scenes.every((s) => Boolean(s.localized?.fr?.audioBase64))
+                          : project.scenes.every((s) => Boolean(s.localized?.fr?.audioBase64 || s.localized?.fr?.audioUrl))
                             ? 'Voix off FR prête'
                             : 'Traduction & voix FR auto'}
                       </p>
@@ -512,10 +512,10 @@ export const ExportStudioModal: React.FC<ExportStudioModalProps> = ({
                       <p className="text-xs font-semibold">Version Anglaise (EN)</p>
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         {project.language === 'en'
-                          ? project.scenes.every((s) => Boolean(s.audioBase64))
+                          ? project.scenes.every((s) => Boolean(s.audioBase64 || s.audioUrl))
                             ? 'Voix off EN prête'
                             : 'Voix off EN synthétisée à l’export'
-                          : project.scenes.every((s) => Boolean(s.localized?.en?.audioBase64))
+                          : project.scenes.every((s) => Boolean(s.localized?.en?.audioBase64 || s.localized?.en?.audioUrl))
                             ? 'Voix off EN prête'
                             : 'Traduction & voix EN auto'}
                       </p>

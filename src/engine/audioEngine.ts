@@ -260,12 +260,21 @@ export class StudioAudioEngine {
     if (cached) return cached;
 
     const ctx = this.ensureContext();
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`Audio fetch failed (${resp.status})`);
-    const arrBuf = await resp.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
-    this.voiceBufferCache.set(key, decoded);
-    return decoded;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`Audio fetch failed (${resp.status})`);
+        const arrBuf = await resp.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+        this.voiceBufferCache.set(key, decoded);
+        return decoded;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Impossible de décoder la piste audio.');
   }
 
   public async schedulePlayback(
@@ -293,28 +302,38 @@ export class StudioAudioEngine {
     const { entries, totalDurationSec } = buildTimeline(project);
     const resolvedTrackId = resolveTrackIdForProject(project.musicTrackId, project.musicStyle);
 
-    // 1. Pre-decode voiceover clips AND fetch/decode background music BEFORE starting the clock!
+    // 1. Pre-decode voiceover clips (in controlled batches of 3 so browser fetch pool never aborts) AND fetch/decode background music BEFORE starting the clock!
     const decodedClips = new Map<string, AudioBuffer>();
     let musicBuffer: AudioBuffer | null = null;
 
+    const pendingVoiceEntries = entries.filter((entry) => entry.endSec > startOffsetSec);
+
+    const decodeVoicesTask = async () => {
+      for (let i = 0; i < pendingVoiceEntries.length; i += 3) {
+        const batch = pendingVoiceEntries.slice(i, i + 3);
+        await Promise.all(
+          batch.map(async (entry) => {
+            const loc = entry.scene.localized?.[project.language];
+            const url = loc?.audioUrl || entry.scene.audioUrl;
+            const b64 = loc?.audioBase64 || entry.scene.audioBase64;
+            try {
+              if (url) {
+                const buf = await this.decodeSceneAudioUrl(url);
+                decodedClips.set(entry.scene.id, buf);
+              } else if (b64) {
+                const buf = await this.decodeSceneAudio(b64);
+                decodedClips.set(entry.scene.id, buf);
+              }
+            } catch {
+              // Skip invalid clip cleanly without aborting remaining scenes
+            }
+          }),
+        );
+      }
+    };
+
     await Promise.all([
-      ...entries.map(async (entry) => {
-        if (entry.endSec <= startOffsetSec) return;
-        const loc = entry.scene.localized?.[project.language];
-        const url = loc?.audioUrl || entry.scene.audioUrl;
-        const b64 = loc?.audioBase64 || entry.scene.audioBase64;
-        try {
-          if (url) {
-            const buf = await this.decodeSceneAudioUrl(url);
-            decodedClips.set(entry.scene.id, buf);
-          } else if (b64) {
-            const buf = await this.decodeSceneAudio(b64);
-            decodedClips.set(entry.scene.id, buf);
-          }
-        } catch {
-          // Skip invalid clip
-        }
-      }),
+      decodeVoicesTask(),
       (async () => {
         if (resolvedTrackId !== 'none' && options.musicVol > 0) {
           try {
@@ -326,8 +345,12 @@ export class StudioAudioEngine {
       })(),
     ]);
 
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
     // Anchor hardware clock AFTER all decoding/network fetches finish -> 100% locked sync!
-    const now = ctx.currentTime + 0.045;
+    const now = ctx.currentTime + 0.05;
     this.playbackStartCtxTime = now;
     this.playbackStartOffsetSec = startOffsetSec;
     this.isClockRunning = true;
@@ -347,7 +370,7 @@ export class StudioAudioEngine {
           src.start(when);
         } else {
           const clipOffset = startOffsetSec - entry.startSec;
-          if (clipOffset < clip.duration) {
+          if (clipOffset < clip.duration - 0.02) {
             src.start(now, clipOffset);
           }
         }
@@ -383,7 +406,7 @@ export class StudioAudioEngine {
       const duckGain = ctx.createGain();
       duckGain.gain.setValueAtTime(1.0, now);
 
-      // Auto-ducking: smoothly dip music to 36% (-9 dB) whenever voiceover speaks, swell back on pauses & cliffhanger
+      // Auto-ducking with strictly monotonic timestamps (prevents Web Audio automation stalls!)
       if (project.autoDucking !== false && options.voiceVol > 0.05) {
         const rawIntervals: Array<[number, number]> = [];
         for (const entry of entries) {
@@ -394,31 +417,34 @@ export class StudioAudioEngine {
           const spEnd = Math.min(clip.duration, entry.scene.speechEndSec ?? Math.max(0.2, clip.duration - 0.04));
           const absStart = Math.max(now, now + (entry.startSec + spStart - startOffsetSec));
           const absEnd = now + (entry.startSec + spEnd - startOffsetSec);
-          if (absEnd > absStart + 0.05) {
+          if (absEnd > absStart + 0.08) {
             rawIntervals.push([absStart, absEnd]);
           }
         }
 
-        // Merge intervals separated by < 0.38s so music glides smoothly instead of pumping
+        // Merge intervals separated by < 0.45s so music glides smoothly instead of pumping
         rawIntervals.sort((a, b) => a[0] - b[0]);
         const merged: Array<[number, number]> = [];
         for (const iv of rawIntervals) {
           const prev = merged[merged.length - 1];
-          if (prev && iv[0] <= prev[1] + 0.38) {
+          if (prev && iv[0] <= prev[1] + 0.45) {
             prev[1] = Math.max(prev[1], iv[1]);
           } else {
             merged.push([iv[0], iv[1]]);
           }
         }
 
+        let lastScheduledTime = now;
         for (const [s, e] of merged) {
-          const rampDownStart = Math.max(now, s - 0.09);
-          const rampDownEnd = Math.max(rampDownStart + 0.02, s + 0.03);
-          const rampUpEnd = e + 0.22;
+          const rampDownStart = Math.max(lastScheduledTime + 0.005, s - 0.08);
+          const rampDownEnd = rampDownStart + 0.08;
+          const holdEnd = Math.max(rampDownEnd + 0.04, e);
+          const rampUpEnd = holdEnd + 0.2;
           duckGain.gain.setValueAtTime(1.0, rampDownStart);
           duckGain.gain.linearRampToValueAtTime(0.36, rampDownEnd);
-          duckGain.gain.setValueAtTime(0.36, e);
+          duckGain.gain.setValueAtTime(0.36, holdEnd);
           duckGain.gain.linearRampToValueAtTime(1.0, rampUpEnd);
+          lastScheduledTime = rampUpEnd;
         }
       }
 

@@ -7,8 +7,8 @@ const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
  * Actual selection always verifies against GET /openai/v1/models on the active API key.
  */
 const PREFERRED_QUALITY_MODELS = [
-  'openai/gpt-oss-120b',
   'llama-3.3-70b-versatile',
+  'openai/gpt-oss-120b',
   'qwen/qwen3.8-27b',
   'qwen/qwen3-32b',
   'openai/gpt-oss-20b',
@@ -16,12 +16,16 @@ const PREFERRED_QUALITY_MODELS = [
 ];
 
 const PREFERRED_FAST_MODELS = [
-  'openai/gpt-oss-20b',
   'llama-3.1-8b-instant',
+  'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile',
   'qwen/qwen3.8-27b',
   'openai/gpt-oss-120b',
-  'llama-3.3-70b-versatile',
 ];
+
+function isReasoningGroqModel(model: string): boolean {
+  return /(gpt-oss|qwen3|deepseek-r1)/i.test(model);
+}
 
 /** Models to exclude from text chat selection (audio/speech/guard/moderation models). */
 const NON_CHAT_MODEL_PATTERN = /(whisper|tts|playai|guard|safeguard|orpheus|embed|compound)/i;
@@ -218,6 +222,13 @@ export async function groqChatJson<T>(params: GroqJsonCallParams): Promise<GroqJ
   }
 
   const { model } = await selectVerifiedGroqModel(params.tier);
+  const isReasoning = isReasoningGroqModel(model);
+  const baseMaxTokens = params.maxTokens ?? (params.tier === 'quality' ? 4096 : 1400);
+  // Reasoning models consume completion tokens for internal chain-of-thought before emitting JSON
+  let effectiveMaxTokens = isReasoning
+    ? Math.min(6144, Math.max(baseMaxTokens * 2, 3200))
+    : Math.min(6144, Math.max(baseMaxTokens, 1200));
+  let useStrictJsonFormat = true;
   const maxAttempts = 2;
   let lastErr: unknown;
 
@@ -227,22 +238,29 @@ export async function groqChatJson<T>(params: GroqJsonCallParams): Promise<GroqJ
     const timeout = setTimeout(() => controller.abort(), params.timeoutMs ?? 35_000);
 
     try {
+      const requestBody: Record<string, unknown> = {
+        model,
+        temperature: params.temperature ?? 0.35,
+        max_completion_tokens: effectiveMaxTokens,
+        messages: [
+          { role: 'system', content: params.systemPrompt },
+          { role: 'user', content: params.userPrompt },
+        ],
+      };
+      if (useStrictJsonFormat) {
+        requestBody.response_format = { type: 'json_object' };
+      }
+      if (/gpt-oss/i.test(model)) {
+        requestBody.reasoning_effort = 'low';
+      }
+
       const res = await fetch(`${GROQ_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model,
-          temperature: params.temperature ?? 0.35,
-          max_tokens: params.maxTokens ?? (params.tier === 'quality' ? 4096 : 1400),
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: params.systemPrompt },
-            { role: 'user', content: params.userPrompt },
-          ],
-        }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
 
@@ -269,6 +287,11 @@ export async function groqChatJson<T>(params: GroqJsonCallParams): Promise<GroqJ
 
       if (!res.ok) {
         const bodyText = await res.text().catch(() => '');
+        if (res.status === 400 && /json_validate_failed/i.test(bodyText) && attempt < maxAttempts) {
+          effectiveMaxTokens = Math.min(6144, effectiveMaxTokens + 1800);
+          useStrictJsonFormat = false;
+          continue;
+        }
         const retryable = res.status >= 500 && attempt < maxAttempts;
         if (retryable) {
           await new Promise((r) => setTimeout(r, 700 * attempt));
@@ -363,18 +386,22 @@ export async function runGroqMinimalDiagnostic(): Promise<GroqDiagnosticResult> 
     let rateLimits = lastRateLimits;
 
     try {
+      const pingBody: Record<string, unknown> = {
+        model: fastModel,
+        temperature: 0,
+        max_completion_tokens: isReasoningGroqModel(fastModel) ? 96 : 24,
+        messages: [{ role: 'user', content: 'Reply with OK only.' }],
+      };
+      if (/gpt-oss/i.test(fastModel)) {
+        pingBody.reasoning_effort = 'low';
+      }
       const pingRes = await fetch(`${GROQ_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model: fastModel,
-          temperature: 0,
-          max_tokens: 24,
-          messages: [{ role: 'user', content: 'Reply with OK only.' }],
-        }),
+        body: JSON.stringify(pingBody),
         signal: controller.signal,
       });
 

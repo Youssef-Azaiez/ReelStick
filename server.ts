@@ -32,6 +32,7 @@ import {
   loadGenerationJob,
   loadServerProject,
   saveServerProject,
+  subscribeToJobUpdates,
 } from './src/providers/storage/diskStorage';
 import {
   ConcurrencyGate,
@@ -1263,6 +1264,62 @@ app.get('/api/jobs/:jobId', (req, res) => {
   return res.json({ job, project });
 });
 
+app.get('/api/jobs/:jobId/stream', (req, res) => {
+  const initialJob = loadGenerationJob(req.params.jobId);
+  if (!initialJob) return res.status(404).json({ error: 'Job introuvable.' });
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  let closed = false;
+  let unsubscribe: (() => void) | null = null;
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (unsubscribe) {
+      unsubscribe();
+      unsubscribe = null;
+    }
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+  };
+
+  const pushSnapshot = (job: typeof initialJob) => {
+    if (closed || res.writableEnded) return;
+    const project = loadServerProject(job.projectId);
+    res.write(`event: update\ndata: ${JSON.stringify({ job, project })}\n\n`);
+    if (job.status !== 'running' && job.status !== 'queued') {
+      cleanup();
+      res.end();
+    }
+  };
+
+  pushSnapshot(initialJob);
+  if (closed) return;
+
+  unsubscribe = subscribeToJobUpdates(initialJob.jobId, (updatedJob) => {
+    pushSnapshot(updatedJob);
+  });
+
+  heartbeat = setInterval(() => {
+    if (closed || res.writableEnded) {
+      cleanup();
+      return;
+    }
+    res.write(': ping\n\n');
+  }, 15_000);
+
+  req.on('close', cleanup);
+});
+
 app.post('/api/jobs/:jobId/cancel', (req, res) => {
   const job = cancelGenerationJob(req.params.jobId);
   if (!job) return res.status(404).json({ error: 'Job introuvable.' });
@@ -1417,8 +1474,10 @@ app.post('/api/projects/:projectId/export-mp4', heavyApiLimiter, async (req, res
         : undefined;
     const includeSubtitles = req.body?.includeSubtitles !== false;
     const includeMusic = req.body?.includeMusic !== false;
+    const includeSfx = req.body?.includeSfx !== false;
     const resolution = req.body?.resolution === '720p' ? '720p' : '1080p';
     const musicVolume = typeof req.body?.musicVolume === 'number' ? req.body.musicVolume : 0.16;
+    const sfxVolume = typeof req.body?.sfxVolume === 'number' ? req.body.sfxVolume : 0.30;
 
     const musicBuffer = includeMusic
       ? await loadMusicBufferForExport(project.musicTrackId)
@@ -1431,7 +1490,9 @@ app.post('/api/projects/:projectId/export-mp4', heavyApiLimiter, async (req, res
         chapterNumber,
         includeSubtitles,
         includeMusic,
+        includeSfx,
         musicVolume,
+        sfxVolume,
         musicBuffer,
         resolution,
       }),

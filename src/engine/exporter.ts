@@ -272,7 +272,10 @@ function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
  */
 export async function exportMasterVoiceWav(project: VideoProject): Promise<string> {
   const { entries, totalDurationSec } = buildTimeline(project);
-  const voicedEntries = entries.filter((e) => Boolean(e.scene.audioBase64));
+  const voicedEntries = entries.filter((e) => {
+    const loc = e.scene.localized?.[project.language];
+    return Boolean(loc?.audioUrl || e.scene.audioUrl || loc?.audioBase64 || e.scene.audioBase64);
+  });
   if (voicedEntries.length === 0) {
     throw new Error('Générez d’abord la voix off pour exporter la piste audio master (.WAV).');
   }
@@ -282,12 +285,21 @@ export async function exportMasterVoiceWav(project: VideoProject): Promise<strin
   const offline = new OfflineAudioContext(1, totalSamples, sampleRate);
 
   for (const entry of voicedEntries) {
-    const b64 = entry.scene.audioBase64;
-    if (!b64) continue;
-    const rawBin = atob(b64);
-    const bytes = new Uint8Array(rawBin.length);
-    for (let i = 0; i < rawBin.length; i++) bytes[i] = rawBin.charCodeAt(i);
-    const decoded = await offline.decodeAudioData(bytes.buffer.slice(0));
+    const loc = entry.scene.localized?.[project.language];
+    const url = loc?.audioUrl || entry.scene.audioUrl;
+    const b64 = loc?.audioBase64 || entry.scene.audioBase64;
+    let rawBuf: ArrayBuffer | null = null;
+    if (url) {
+      const resp = await fetch(url);
+      if (resp.ok) rawBuf = await resp.arrayBuffer();
+    } else if (b64) {
+      const rawBin = atob(b64);
+      const bytes = new Uint8Array(rawBin.length);
+      for (let i = 0; i < rawBin.length; i++) bytes[i] = rawBin.charCodeAt(i);
+      rawBuf = bytes.buffer;
+    }
+    if (!rawBuf) continue;
+    const decoded = await offline.decodeAudioData(rawBuf.slice(0));
     const src = offline.createBufferSource();
     src.buffer = decoded;
     src.connect(offline.destination);

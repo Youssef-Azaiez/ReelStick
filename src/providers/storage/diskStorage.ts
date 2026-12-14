@@ -241,13 +241,48 @@ export function deleteServerProject(projectId: string): boolean {
   return false;
 }
 
-// Persistent Async GenerationJob Storage
+// Persistent Async GenerationJob Storage + Real-Time SSE Pub/Sub
+type JobUpdateListener = (job: GenerationJob) => void;
+const jobListeners = new Map<string, Set<JobUpdateListener>>();
+
+export function subscribeToJobUpdates(
+  jobId: string,
+  listener: JobUpdateListener,
+): () => void {
+  const safeId = sanitizeId(jobId, '');
+  if (!safeId) return () => {};
+  let listeners = jobListeners.get(safeId);
+  if (!listeners) {
+    listeners = new Set();
+    jobListeners.set(safeId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const set = jobListeners.get(safeId);
+    if (!set) return;
+    set.delete(listener);
+    if (set.size === 0) jobListeners.delete(safeId);
+  };
+}
+
 export function saveGenerationJob(job: GenerationJob): GenerationJob {
   ensureDirs();
   const safeId = sanitizeId(job.jobId, 'job');
   const updated: GenerationJob = { ...job, jobId: safeId, updatedAt: Date.now() };
   const file = resolveSafePath(JOBS_DIR, `${safeId}.json`);
   atomicWriteJson(file, updated);
+
+  const listeners = jobListeners.get(safeId);
+  if (listeners && listeners.size > 0) {
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener(updated);
+      } catch {
+        // Ignore broken listener callbacks so disk persistence never fails
+      }
+    }
+  }
+
   return updated;
 }
 

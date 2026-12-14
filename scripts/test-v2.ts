@@ -35,6 +35,7 @@ import {
   saveGenerationJob,
   saveMediaAsset,
   saveServerProject,
+  subscribeToJobUpdates,
 } from '../src/providers/storage/diskStorage';
 import { exportProjectToServerMp4 } from '../src/engine/ffmpegExportEngine';
 import {
@@ -196,6 +197,7 @@ async function testRealFfmpegAndFfprobeExport() {
       voice: 'Puck',
       musicStyle: 'dramatic_pulse',
       visualStyle: 'cinematic_realism',
+      transitionStyle: 'whip_pan',
       costMode: 'economy',
       targetMinutes: 1,
       createdAt: Date.now(),
@@ -245,7 +247,7 @@ async function testRealFfmpegAndFfprobeExport() {
           camera: 'pan_right',
           effect: 'none',
           prop: { type: 'none', primaryText: '' },
-          sfx: 'whoosh',
+          sfx: 'dramatic_hit',
           visualPrompt: 'Ancient hidden clockwork chamber glowing softly',
           imageAssetId: img2Rec.assetId,
           imageUrl: img2Rec.url,
@@ -286,7 +288,13 @@ async function testRealFfmpegAndFfprobeExport() {
     assert.equal(fullExport.probe.width, 1080, 'Width must be 1080');
     assert.equal(fullExport.probe.height, 1920, 'Height must be 1920');
     assert.ok(fullExport.probe.fps >= 29.5 && fullExport.probe.fps <= 30.5, `FPS should be ~30, got ${fullExport.probe.fps}`);
-    assert.ok(fullExport.probe.durationSec >= 4.2, `Duration should be ~5s, got ${fullExport.probe.durationSec}`);
+    assert.ok(fullExport.probe.durationSec >= 4.7 && fullExport.probe.durationSec <= 5.3, `Duration should be ~5.0s with zero-drift xfade, got ${fullExport.probe.durationSec}`);
+    assert.ok(
+      fullExport.probe.audioDurationSec >= fullExport.probe.durationSec - 0.5,
+      `Audio duration (${fullExport.probe.audioDurationSec}s) must cover full video (${fullExport.probe.durationSec}s)`,
+    );
+    assert.equal(fullExport.asset.metadata?.xfadeTransition, 'slideleft', 'whip_pan must apply slideleft xfade');
+    assert.equal(fullExport.asset.metadata?.includeSfx, true, 'Server SFX mixing must be recorded');
     assert.ok(fullExport.probe.sizeBytes > 10_000, 'MP4 file must be non-empty');
 
     const srtFilePath = getAssetFilePath(fullExport.srtAsset);
@@ -366,10 +374,21 @@ async function testJobPersistenceAndResumeState() {
   assert.equal(loaded.steps.filter((s) => s.status === 'completed').length, 4, 'Steps 1-4 must remain completed');
   assert.equal(loaded.steps[4].status, 'failed', 'Step 5 must reflect failed state');
 
+  let streamedUpdates = 0;
+  let lastStreamStatus = '';
+  const unsubscribe = subscribeToJobUpdates(TEST_JOB_ID, (u) => {
+    streamedUpdates += 1;
+    lastStreamStatus = u.status;
+  });
+
   const resumedSteps = loaded.steps.map((s) =>
     s.status === 'completed' ? s : { ...s, status: 'pending' as const, error: undefined },
   );
   saveGenerationJob({ ...loaded, status: 'running', steps: resumedSteps });
+  unsubscribe();
+  assert.equal(streamedUpdates, 1, 'SSE pub/sub must immediately notify subscribers on saveGenerationJob');
+  assert.equal(lastStreamStatus, 'running', 'SSE pub/sub must deliver updated status');
+
   const reloadedResumed = loadGenerationJob(TEST_JOB_ID);
   assert.ok(reloadedResumed, 'Resumed job must reload from disk');
   assert.equal(
@@ -379,7 +398,7 @@ async function testJobPersistenceAndResumeState() {
   );
   assert.equal(reloadedResumed.steps[4].status, 'pending', 'Failed step 5 must become pending on resume');
 
-  console.log('  PASS: Job saved to disk, reloaded, and resumed without losing completed steps 1–4.');
+  console.log('  PASS: Job saved to disk, SSE pub/sub notified live, and resumed without losing completed steps 1–4.');
 }
 
 async function testRealStoryEngine() {
