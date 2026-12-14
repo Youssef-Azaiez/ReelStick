@@ -288,7 +288,8 @@ async function testRealFfmpegAndFfprobeExport() {
     assert.equal(fullExport.probe.width, 1080, 'Width must be 1080');
     assert.equal(fullExport.probe.height, 1920, 'Height must be 1920');
     assert.ok(fullExport.probe.fps >= 29.5 && fullExport.probe.fps <= 30.5, `FPS should be ~30, got ${fullExport.probe.fps}`);
-    assert.ok(fullExport.probe.durationSec >= 4.7 && fullExport.probe.durationSec <= 5.3, `Duration should be ~5.0s with zero-drift xfade, got ${fullExport.probe.durationSec}`);
+    // Durée attendue : 2 voix de 2,5 s + respiration 0,35 s + finale 0,6 s = 5,95 s.
+    assert.ok(fullExport.probe.durationSec >= 5.8 && fullExport.probe.durationSec <= 6.1, `Duration should be ~5.95s voice-driven with breathing tails, got ${fullExport.probe.durationSec}`);
     assert.ok(
       fullExport.probe.audioDurationSec >= fullExport.probe.durationSec - 0.5,
       `Audio duration (${fullExport.probe.audioDurationSec}s) must cover full video (${fullExport.probe.durationSec}s)`,

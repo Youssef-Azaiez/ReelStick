@@ -14,6 +14,8 @@ import { MediaAssetRecord } from '../types/media';
 import { SfxType, TransitionStyle, VideoProject, VideoScene } from '../types/video';
 import { recordProviderUsage } from '../server/usageTracker';
 import { generateTikTokAssSubtitles, generateWordSyncedSrt } from './subtitleEngine';
+// La timeline d'export est pilotée par la durée réelle de la voix de chaque scène.
+import { EXPORT_QUALITY, planVoiceSyncedTimeline, validateExportProbe } from './voiceSync';
 
 const execFileAsync = promisify(execFile);
 
@@ -185,20 +187,24 @@ export function selectScenesForExport(
   return chapters[chapterNumber - 1] || [];
 }
 
+// Mouvement caméra adouci : la progression suit une courbe smoothstep pour
+// démarrer et finir en douceur, sans à-coup visible sur les images fixes.
 function getZoompanExpr(camera: string, frames: number, outW: number, outH: number): string {
   const safeFrames = Math.max(30, frames);
+  const p = `(on/${safeFrames - 1})`;
+  const e = `(${p}*${p}*(3-2*${p}))`;
   switch (camera) {
     case 'zoom_out':
-      return `zoompan=z='max(1.0,1.14-(0.14*on/${safeFrames}))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
+      return `zoompan=z='1.14-0.14*${e}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
     case 'pan_left':
-      return `zoompan=z='1.12':x='(iw-iw/zoom)*(1-on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
+      return `zoompan=z='1.12':x='(iw-iw/zoom)*(1-${e})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
     case 'pan_right':
-      return `zoompan=z='1.12':x='(iw-iw/zoom)*(on/${safeFrames})':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
+      return `zoompan=z='1.12':x='(iw-iw/zoom)*${e}':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
     case 'dolly_push':
     case 'whip_in':
-      return `zoompan=z='min(1.18,1.0+(0.18*on/${safeFrames}))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
+      return `zoompan=z='1.0+0.18*${e}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
     default:
-      return `zoompan=z='min(1.12,1.0+(0.12*on/${safeFrames}))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
+      return `zoompan=z='1.0+0.12*${e}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${safeFrames}:s=${outW}x${outH}:fps=30`;
   }
 }
 
@@ -353,41 +359,36 @@ export async function exportProjectToServerMp4(
   const exportStarted = Date.now();
   const workDir = getTempWorkDir(`mp4_${project.id}_${language}`);
   try {
-    // Pre-compute exact 30fps frame-locked timeline before parallel segment rendering
+    // Timeline pilotée par la voix : chaque scène dure sa narration réelle
+    // dans la langue exportée, plus une courte respiration constante.
     const xfadeTransition = resolveXfadeTransition(project.transitionStyle);
-    const xfadeFrames = 7; // ~0.233333s snappy TikTok cinema transition
-    const xfadeDur = xfadeFrames / 30;
-
-    const rawPlans = scenes.map((scene, idx) => {
+    const xfadeDur = 7 / 30;
+    const timingInputs = scenes.map((scene) => {
       const loc = scene.localized?.[language];
-      const rawDur = Math.max(
-        1.5,
-        Math.min(25, Number(loc?.audioDurationSec || scene.audioDurationSec || scene.durationSec || 4)),
-      );
-      const frames = Math.max(45, Math.round(rawDur * 30));
-      const dur = frames / 30;
-      return { idx, scene, frames, dur };
+      return {
+        audioDurationSec: Number(loc?.audioDurationSec || 0) || undefined,
+        fallbackDurationSec: Number(scene.durationSec || 4),
+      };
     });
-
-    const minSceneDur = Math.min(...rawPlans.map((p) => p.dur));
+    const minSceneDur = Math.min(
+      ...planVoiceSyncedTimeline(timingInputs, false).plans.map((plan) => plan.durationSec),
+    );
     const useXfade = Boolean(
       xfadeTransition && scenes.length >= 2 && scenes.length <= 25 && minSceneDur >= 1.2,
     );
-
-    let timelineCursor = 0;
-    const scenePlans: SceneRenderPlan[] = rawPlans.map((p, idx) => {
-      const startSec = timelineCursor;
-      timelineCursor += p.dur;
-      const isLast = idx === rawPlans.length - 1;
-      const segFrames = useXfade && !isLast ? p.frames + xfadeFrames : p.frames;
-      const segDur = segFrames / 30;
-      return {
-        ...p,
-        startSec,
-        segFrames,
-        segDur,
-      };
-    });
+    const { plans: timingPlans, totalDurationSec: timelineCursor } = planVoiceSyncedTimeline(
+      timingInputs,
+      useXfade,
+    );
+    const scenePlans: SceneRenderPlan[] = timingPlans.map((plan, idx) => ({
+      idx,
+      scene: scenes[idx],
+      frames: plan.frames,
+      dur: plan.durationSec,
+      startSec: plan.startSec,
+      segFrames: plan.segmentFrames,
+      segDur: plan.segmentFrames / 30,
+    }));
 
     const subtitleSceneMap = scenePlans.map((p) => ({
       startSec: p.startSec,
@@ -501,8 +502,8 @@ export async function exportProjectToServerMp4(
             '-vf', `scale=${outW}:${outH}:force_original_aspect_ratio=increase,crop=${outW}:${outH},fps=30,${transitionFilter}format=yuv420p`,
             '-an',
             '-c:v', 'libx264',
-            '-preset', 'veryfast',
-            '-crf', '20',
+            '-preset', EXPORT_QUALITY.segmentPreset,
+            '-crf', String(EXPORT_QUALITY.segmentCrf),
             '-pix_fmt', 'yuv420p',
             '-r', '30',
             '-video_track_timescale', '15360',
@@ -518,8 +519,8 @@ export async function exportProjectToServerMp4(
             '-vf', zoomFilter,
             '-an',
             '-c:v', 'libx264',
-            '-preset', 'veryfast',
-            '-crf', '20',
+            '-preset', EXPORT_QUALITY.segmentPreset,
+            '-crf', String(EXPORT_QUALITY.segmentCrf),
             '-pix_fmt', 'yuv420p',
             '-r', '30',
             '-video_track_timescale', '15360',
@@ -535,8 +536,8 @@ export async function exportProjectToServerMp4(
             '-vf', `${transitionFilter}format=yuv420p`,
             '-an',
             '-c:v', 'libx264',
-            '-preset', 'ultrafast',
-            '-crf', '23',
+            '-preset', EXPORT_QUALITY.segmentPreset,
+            '-crf', String(EXPORT_QUALITY.segmentCrf),
             '-pix_fmt', 'yuv420p',
             '-r', '30',
             '-video_track_timescale', '15360',
@@ -604,7 +605,7 @@ export async function exportProjectToServerMp4(
     }
 
     const escapedAssPath = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-    const musicVol = Math.max(0.05, Math.min(0.4, (req.musicVolume ?? 0.16) * 0.85));
+    const musicVol = Math.max(0.05, Math.min(0.4, (req.musicVolume ?? 0.16) * EXPORT_QUALITY.musicVolumeFactor));
 
     if (useXfade && xfadeTransition) {
       // Single-pass xfade + optional ASS subtitles + master_voice.wav + optional music (no double video re-encode!)
@@ -627,7 +628,8 @@ export async function exportProjectToServerMp4(
       let prevLabel = 'vs0';
       for (let i = 1; i < videoSegmentPaths.length; i++) {
         const nextLabel = i === videoSegmentPaths.length - 1 ? 'vx_final' : `vx${i}`;
-        const offsetSec = scenePlans[i].startSec.toFixed(6);
+        // La transition visuelle se termine pile au début de la voix suivante.
+        const offsetSec = (scenePlans[i].startSec - xfadeDur).toFixed(6);
         filterParts.push(
           `[${prevLabel}][vs${i}]xfade=transition=${xfadeTransition}:duration=${xfadeDur.toFixed(6)}:offset=${offsetSec}[${nextLabel}]`,
         );
@@ -659,8 +661,8 @@ export async function exportProjectToServerMp4(
         '-map', audioMap,
         '-t', timelineCursor.toFixed(6),
         '-c:v', 'libx264',
-        '-preset', 'fast',
-        '-crf', '19',
+        '-preset', EXPORT_QUALITY.masterPreset,
+        '-crf', String(EXPORT_QUALITY.masterCrf),
         '-pix_fmt', 'yuv420p',
         '-r', '30',
         '-c:a', 'aac',
@@ -704,8 +706,8 @@ export async function exportProjectToServerMp4(
           '-map', '[aout]',
           '-t', timelineCursor.toFixed(6),
           '-c:v', 'libx264',
-          '-preset', 'fast',
-          '-crf', '19',
+          '-preset', EXPORT_QUALITY.masterPreset,
+          '-crf', String(EXPORT_QUALITY.masterCrf),
           '-pix_fmt', 'yuv420p',
           '-r', '30',
           '-c:a', 'aac',
@@ -725,8 +727,8 @@ export async function exportProjectToServerMp4(
           '-map', '1:a:0',
           '-t', timelineCursor.toFixed(6),
           '-c:v', 'libx264',
-          '-preset', 'fast',
-          '-crf', '19',
+          '-preset', EXPORT_QUALITY.masterPreset,
+          '-crf', String(EXPORT_QUALITY.masterCrf),
           '-pix_fmt', 'yuv420p',
           '-r', '30',
           '-c:a', 'aac',
@@ -775,11 +777,17 @@ export async function exportProjectToServerMp4(
       }
     }
 
-    // 6. Mandatory FFprobe verification before persisting & returning
+    // Contrôle qualité strict avant livraison : format vertical exact, cadence
+    // stable et durée conforme à la timeline pilotée par la voix, sans dérive.
     const probe = await probeVideoFile(finalPath);
-    if (!probe.valid) {
+    const qualityCheck = validateExportProbe(probe, {
+      width: outW,
+      height: outH,
+      durationSec: timelineCursor,
+    });
+    if (!probe.valid || !qualityCheck.valid) {
       throw new Error(
-        `Échec de la vérification FFprobe (codec=${probe.codecVideo}, ${probe.width}x${probe.height}, durée vidéo=${probe.durationSec}s, durée audio=${probe.audioDurationSec}s).`,
+        `Échec du contrôle qualité de l'export : ${qualityCheck.problems.join(' ; ') || 'fichier invalide'}.`,
       );
     }
 

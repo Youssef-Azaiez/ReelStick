@@ -12,6 +12,8 @@ import {
   VoiceGenerationRequest,
   VoiceGenerationResult,
 } from '../../types/media';
+// Consigne de narration adaptée à la langue choisie, français ou anglais.
+import { narrationStyleInstruction } from '../../engine/voiceSync';
 
 const execFileAsync = promisify(execFile);
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -196,10 +198,8 @@ export class GeminiVoiceProvider implements VoiceGenerationProvider {
     req: VoiceGenerationRequest,
     voice: string,
   ): Promise<VoiceGenerationResult> {
-    const stylePrompt =
-      req.language === 'fr'
-        ? 'Narrateur francophone cinématographique et captivant, articulation nette, rythme naturel adapté au récit, sans silence superflu au début ni à la fin.'
-        : 'Expressive cinematic storyteller, natural pacing, crisp articulation, engaging narrative cadence, zero dead air at start or end.';
+    // Le style de narration suit la langue de la vidéo générée.
+    const stylePrompt = narrationStyleInstruction(req.language);
 
     const started = Date.now();
     const maxAttempts = 3;

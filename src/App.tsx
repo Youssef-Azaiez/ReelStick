@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Download, Moon, Sun, X } from 'lucide-react';
 import { AssetsView } from './components/AssetsView';
 import { CreateStudioView } from './components/CreateStudioView';
+import { DEFAULT_CREATE_SETTINGS } from './components/createDefaults';
 import { CreationPanel } from './components/CreationPanel';
 import { BatchExportRequest, ExportStudioModal } from './components/ExportStudioModal';
 import { GenerationProgressView } from './components/GenerationProgressView';
@@ -202,7 +203,8 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const saved = localStorage.getItem('reelstick_theme');
-      return saved === 'dark' ? 'dark' : 'light';
+      // Univers sombre par défaut, sauf choix clair déjà enregistré.
+      return saved === 'light' ? 'light' : 'dark';
     } catch {
       return 'light';
     }
@@ -211,8 +213,9 @@ export default function App() {
   // V2 Creation preferences
   const [visualStyle, setVisualStyle] = useState<VisualStyle>('cinematic_realism');
   const [costMode, setCostMode] = useState<CostMode>('smart');
-  const [includeFr, setIncludeFr] = useState(true);
-  const [includeEn, setIncludeEn] = useState(true);
+  // Une seule langue au départ : Français, pour une seule vidéo par défaut.
+  const [includeFr, setIncludeFr] = useState<boolean>(DEFAULT_CREATE_SETTINGS.includeFr);
+  const [includeEn, setIncludeEn] = useState<boolean>(DEFAULT_CREATE_SETTINGS.includeEn);
   const [defaultResolution, setDefaultResolution] = useState<'1080p' | '720p'>('1080p');
   const [isStartingJob, setIsStartingJob] = useState(false);
   const [regeneratingVideoSceneId, setRegeneratingVideoSceneId] = useState<string | null>(null);
@@ -222,16 +225,19 @@ export default function App() {
 
   // Creation form inputs synced with active project
   const [topicInput, setTopicInput] = useState('');
-  const [storyInput, setStoryInput] = useState(() => loadInitialProject().sourceStory);
+  // Le prompt démarre vide : l'exemple vit dans le placeholder, pas dans le champ.
+  const [storyInput, setStoryInput] = useState<string>(DEFAULT_CREATE_SETTINGS.prompt);
   const [language, setLanguage] = useState<VideoLanguage>(() => loadInitialProject().language);
   const [format, setFormat] = useState<VideoFormat>(() => loadInitialProject().format);
-  const [targetMinutes, setTargetMinutes] = useState<number>(() => loadInitialProject().targetMinutes || 1);
+  // Durée courte par défaut : 30 secondes, pas la durée du projet de démonstration.
+  const [targetMinutes, setTargetMinutes] = useState<number>(DEFAULT_CREATE_SETTINGS.targetMinutes);
   const [voice, setVoice] = useState<VoiceName>(() => loadInitialProject().voice);
   const [musicStyle, setMusicStyle] = useState<MusicStyle>(() => loadInitialProject().musicStyle);
   const [backdropMode, setBackdropMode] = useState<BackdropMode>(
     () => loadInitialProject().backdropMode || 'ai_svg',
   );
-  const [generateBothVoices, setGenerateBothVoices] = useState(true);
+  // Deuxième voix désactivée par défaut : aucun coût double sans choix explicite.
+  const [generateBothVoices, setGenerateBothVoices] = useState(false);
   const [musicTrackId, setMusicTrackId] = useState<string>(() => {
     const saved = loadInitialProject();
     return resolveTrackIdForProject(saved.musicTrackId, saved.musicStyle);
@@ -1073,7 +1079,8 @@ export default function App() {
           targetMinutes,
           visualStyle,
           costMode,
-          languages: langs.length > 0 ? langs : ['fr', 'en'],
+          // Repli job : français seul, jamais les deux langues en surprise.
+          languages: langs.length > 0 ? langs : ['fr'],
           primaryLanguage: language,
           format: targetMinutes > 1 || format === 'series' ? 'series' : 'full60',
           voice,
@@ -2006,9 +2013,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0B0D12] text-slate-900 dark:text-[#F1F5F9] flex flex-col transition-colors">
-      {/* Revolut-Inspired Minimalist Top Navigation Bar (4 Core Items) */}
-      <header className="sticky top-0 z-30 h-16 bg-white/90 dark:bg-[#0B0D12]/90 backdrop-blur border-b border-slate-200/80 dark:border-white/8 px-5 sm:px-8 flex items-center justify-between gap-6">
-        <div className="flex items-center gap-3 shrink-0">
+      {/* Navigation pilule réduite à 3 entrées : Créer, Mes vidéos, Réglages. */}
+      {/* En-tête mobile en deux lignes : logo et actions, puis navigation pleine largeur. */}
+      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0B0D12]/90 backdrop-blur border-b border-slate-200/80 dark:border-white/8 px-3 py-2 sm:h-16 sm:px-8 sm:py-0 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 sm:gap-6">
+        <div className="order-1 flex items-center gap-2 sm:gap-3 shrink-0">
           {activeSection === 'studio' && (
             <button
               type="button"
@@ -2032,13 +2040,16 @@ export default function App() {
           </a>
         </div>
 
-        <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto">
+        {/* Pilule pleine largeur sur mobile : les 3 entrées restent visibles sans défilement. */}
+        <nav
+          aria-label="Navigation principale"
+          className="order-3 sm:order-2 grid grid-cols-3 w-full sm:w-auto sm:flex sm:items-center gap-1 p-1 sm:p-0 rounded-full bg-slate-100 dark:bg-white/8 sm:bg-transparent sm:dark:bg-transparent"
+        >
           {(
             [
               { id: 'create', label: 'Créer' },
               { id: 'videos', label: 'Mes vidéos' },
-              { id: 'assets', label: 'Ressources' },
-              { id: 'settings', label: 'Paramètres' },
+              { id: 'settings', label: 'Réglages' },
             ] as Array<{ id: ActiveSection; label: string }>
           ).map((item) => {
             const active =
@@ -2052,7 +2063,7 @@ export default function App() {
                   if (item.id === 'videos') void refreshServerLibrary();
                   setActiveSection(item.id);
                 }}
-                className={`px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-10 px-2 sm:px-5 py-2 text-[13px] sm:text-sm font-semibold rounded-full transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
@@ -2064,7 +2075,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="order-2 sm:order-3 ml-auto sm:ml-0 flex items-center gap-2 shrink-0">
+          {/* Ressources reste accessible en secondaire, sans encombrer la navigation. */}
+          <button
+            type="button"
+            onClick={() => setActiveSection('assets')}
+            className="hidden md:inline text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white underline underline-offset-4"
+          >
+            Ressources
+          </button>
           <button
             type="button"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -2077,10 +2096,13 @@ export default function App() {
             type="button"
             onClick={() => setIsExportModalOpen(true)}
             disabled={isGeneratingVideo}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
+            aria-label="Exporter"
+            title="Exporter"
+            className="inline-flex min-h-10 items-center justify-center gap-2 px-2.5 sm:px-4 py-2 text-xs font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
           >
-            <Download className="w-3.5 h-3.5" />
-            Exporter
+            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            {/* Libellé masqué sur mobile : l'icône suffit et libère la navigation. */}
+            <span className="hidden sm:inline">Exporter</span>
           </button>
         </div>
       </header>
@@ -2113,7 +2135,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-5 sm:px-6 py-6">
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6">
         {activeSection === 'create' ? (
           <CreateStudioView
             synopsis={storyInput}
