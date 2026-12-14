@@ -212,7 +212,8 @@ export function buildMobileCaptionCues(
       }
       cues.push({
         startSec,
-        endSec: Math.max(startSec + 0.18, endSec),
+        // La fin du sous-titre reste dans la scène, même pour un mot très court.
+        endSec: Math.min(item.startSec + item.durationSec, Math.max(startSec + 0.18, endSec)),
         lines,
         words: bucket.map((w) => ({
           ...w,
@@ -297,7 +298,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,60,&H00FFFFFF&,${accentBgr},&H00111116&,&H90000000&,1,0,0,0,100,100,0,0,1,5,2,2,90,90,340,1
+Style: Default,DejaVu Sans,68,&H00FFFFFF&,${accentBgr},&H00111116&,&HB0000000&,1,0,0,0,100,100,0,0,1,6,2,2,80,80,360,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

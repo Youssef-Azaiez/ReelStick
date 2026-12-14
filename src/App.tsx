@@ -202,7 +202,8 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const saved = localStorage.getItem('reelstick_theme');
-      return saved === 'dark' ? 'dark' : 'light';
+      // Univers sombre par défaut, sauf choix clair déjà enregistré.
+      return saved === 'light' ? 'light' : 'dark';
     } catch {
       return 'light';
     }
@@ -2006,7 +2007,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8F9FB] dark:bg-[#0B0D12] text-slate-900 dark:text-[#F1F5F9] flex flex-col transition-colors">
-      {/* Revolut-Inspired Minimalist Top Navigation Bar (4 Core Items) */}
+      {/* Navigation pilule réduite à 3 entrées : Créer, Mes vidéos, Réglages. */}
       <header className="sticky top-0 z-30 h-16 bg-white/90 dark:bg-[#0B0D12]/90 backdrop-blur border-b border-slate-200/80 dark:border-white/8 px-5 sm:px-8 flex items-center justify-between gap-6">
         <div className="flex items-center gap-3 shrink-0">
           {activeSection === 'studio' && (
@@ -2037,8 +2038,7 @@ export default function App() {
             [
               { id: 'create', label: 'Créer' },
               { id: 'videos', label: 'Mes vidéos' },
-              { id: 'assets', label: 'Ressources' },
-              { id: 'settings', label: 'Paramètres' },
+              { id: 'settings', label: 'Réglages' },
             ] as Array<{ id: ActiveSection; label: string }>
           ).map((item) => {
             const active =
@@ -2052,7 +2052,7 @@ export default function App() {
                   if (item.id === 'videos') void refreshServerLibrary();
                   setActiveSection(item.id);
                 }}
-                className={`px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-4 sm:px-5 py-2 text-xs sm:text-sm font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
@@ -2065,6 +2065,14 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {/* Ressources reste accessible en secondaire, sans encombrer la navigation. */}
+          <button
+            type="button"
+            onClick={() => setActiveSection('assets')}
+            className="hidden md:inline text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white underline underline-offset-4"
+          >
+            Ressources
+          </button>
           <button
             type="button"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}

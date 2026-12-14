@@ -44,7 +44,8 @@ interface CreateStudioViewProps {
   onOpenStudioEditor: () => void;
 }
 
-const DURATION_PRESETS = [1, 2, 3, 5, 10];
+// Durées courtes d'abord : le format vertical vit en 30 secondes à 3 minutes.
+const DURATION_PRESETS = [0.5, 1, 2, 3, 5];
 
 const VISUAL_STYLES: Array<{
   id: VisualStyle;
@@ -156,10 +157,10 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
       <div className="mb-8 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Créer une vidéo narrative
+            Mets ton prompt. Sors avec ta vidéo.
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
-            Racontez votre histoire. ReelStick s’occupe du storyboard, des visuels, des voix FR & EN, des sous-titres et du montage 9:16.
+            Décris ton idée, choisis la langue, appuie sur Générer. La voix suit l’image, les sous-titres sont synchronisés, la vidéo sort en vertical 9:16.
           </p>
         </div>
         <button
@@ -172,7 +173,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
       </div>
 
       {/* Main Clean Revolut Card */}
-      <div className="bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-2xl shadow-sm p-6 sm:p-8 space-y-7">
+      <div className="bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] shadow-sm p-6 sm:p-8 space-y-7">
         {/* 1. Synopsis Input */}
         <div>
           <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -180,7 +181,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
               htmlFor="reelstick-synopsis"
               className="text-sm font-semibold text-slate-900 dark:text-white"
             >
-              Votre histoire ou synopsis
+              Ton prompt
             </label>
             <button
               type="button"
@@ -198,14 +199,14 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
           <textarea
             id="reelstick-synopsis"
-            rows={5}
+            rows={6}
             value={synopsis}
             onChange={(e) => onChangeSynopsis(e.target.value)}
             placeholder="Décris ton histoire ou colle ton synopsis ici... Ex: En 1912, un horloger découvre un mécanisme caché sous une gare parisienne..."
-            className="w-full px-4 py-3.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-[#0B0D12] border border-slate-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#FF4D3D]/25 focus:border-[#FF4D3D] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-y"
+            className="w-full px-5 py-4 text-base sm:text-lg leading-relaxed rounded-2xl text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-[#0B0D12] border border-slate-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#FF4D3D]/25 focus:border-[#FF4D3D] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-y"
           />
           <div className="mt-1.5 flex items-center justify-between text-xs text-slate-400">
-            <span>Plus votre récit est concret, plus les scènes et personnages seront fidèles.</span>
+            <span>Une idée simple suffit. Plus elle est concrète, plus les scènes seront fidèles.</span>
             <span className="font-mono tabular-nums">{synopsis.trim().length} car.</span>
           </div>
         </div>
@@ -237,7 +238,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
                       : 'bg-white dark:bg-[#0B0D12] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
                   }`}
                 >
-                  {m} min
+                  {m < 1 ? '30 s' : `${m} min`}
                 </button>
               );
             })}
@@ -271,6 +272,8 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
         </div>
 
+        {showAdvanced && (
+        <>
         {/* 3. Visual Style Selector */}
         <div>
           <span className="block text-sm font-semibold text-slate-900 dark:text-white mb-2.5">
@@ -312,11 +315,14 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
         </div>
 
+        </>
+        )}
+
         {/* 4. Languages & Quality Mode */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-1">
           <div>
             <span className="block text-sm font-semibold text-slate-900 dark:text-white mb-2.5">
-              Langues générées
+              Langue de la vidéo
             </span>
             <div className="grid grid-cols-2 gap-2.5">
               <button
@@ -328,7 +334,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
                     : 'bg-white dark:bg-[#0B0D12] text-slate-500 border-slate-200 dark:border-white/10'
                 }`}
               >
-                Français (FR)
+                Français
               </button>
               <button
                 type="button"
@@ -339,11 +345,15 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
                     : 'bg-white dark:bg-[#0B0D12] text-slate-500 border-slate-200 dark:border-white/10'
                 }`}
               >
-                English (EN)
+                English
               </button>
             </div>
+            <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Script, voix et sous-titres dans la langue choisie. Les deux = deux vidéos.
+            </p>
           </div>
 
+          {showAdvanced && (
           <div>
             <span className="block text-sm font-semibold text-slate-900 dark:text-white mb-2.5">
               Mode d’animation & coût
@@ -366,8 +376,11 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
               ))}
             </div>
           </div>
+          )}
         </div>
 
+        {showAdvanced && (
+        <>
         {/* Subtitles Toggle */}
         <label className="flex items-center justify-between gap-4 px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0B0D12] border border-slate-200/80 dark:border-white/8 cursor-pointer">
           <div>
@@ -399,6 +412,26 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
         )}
 
+        </>
+        )}
+
+        {/* Bouton unique des options avancées, repliées par défaut. */}
+        <div className="border-t border-slate-200/80 dark:border-white/8 pt-4">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="w-full flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Options : style, qualité, voix, musique
+            </span>
+            {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {showAdvanced && (
+        <>
         {/* Collapsible Advanced Parameters */}
         <div className="border-t border-slate-200/80 dark:border-white/8 pt-4">
           <button
@@ -482,13 +515,16 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           )}
         </div>
 
-        {/* Single Prominent CTA */}
+        </>
+        )}
+
+        {/* Bouton principal unique du parcours prompt vers vidéo. */}
         <div className="pt-2">
           <button
             type="button"
             disabled={!canSubmit}
             onClick={onStartVideoGeneration}
-            className="w-full py-3.5 px-6 rounded-xl text-sm font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-45 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 shadow-sm"
+            className="w-full py-4 px-6 rounded-full text-base font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-45 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 shadow-sm"
           >
             {isStartingJob ? (
               <>

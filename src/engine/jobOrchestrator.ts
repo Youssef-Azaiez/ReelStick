@@ -26,6 +26,8 @@ import { ImageGenerationRequest, ImageGenerationResult } from '../types/media';
 import { CostMode, QualityCheckResult, StoryBible, StructuredScene, VisualStyle } from '../types/story';
 import { VideoLanguage, VideoProject, VideoScene, VoiceName } from '../types/video';
 import { exportProjectToServerMp4 } from './ffmpegExportEngine';
+// La durée d'écran de chaque scène suit la narration réelle, respiration comprise.
+import { defaultVoiceForLanguage, sceneScreenDurationSec } from './voiceSync';
 import { evaluateSceneImageQuality } from './imageQualityControl';
 import {
   analyzeSynopsis,
@@ -369,7 +371,8 @@ export function startGenerationJob(input: CreateJobInput): {
     costMode: input.costMode,
     lastJobId: jobId,
     includeSubtitles,
-    voice: input.voice || 'Fenrir',
+    // Sans choix explicite, la voix par défaut suit la langue principale.
+    voice: (input.voice || defaultVoiceForLanguage(primaryLanguage)) as VoiceName,
     musicStyle: 'dramatic_pulse',
     musicTrackId: input.musicTrackId || 'hidden_agenda',
     backdropMode: input.visualStyle === 'stickman_2_5d' ? 'ai_svg' : 'procedural',
@@ -1097,7 +1100,8 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           scene.audioAssetId = assetId;
           scene.audioUrl = audioUrl;
           scene.audioDurationSec = wavInfo.durationSec;
-          scene.durationSec = Math.max(2.2, Number(wavInfo.durationSec.toFixed(2)));
+          // L'image reste le temps de la voix, plus une courte respiration constante.
+          scene.durationSec = sceneScreenDurationSec({ audioDurationSec: wavInfo.durationSec }, false);
           scene.speechStartSec = wavInfo.speechStartSec;
           scene.speechEndSec = wavInfo.speechEndSec;
           scene.speechEnvelope = wavInfo.speechEnvelope;

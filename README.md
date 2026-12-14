@@ -48,3 +48,27 @@ npx tsx scripts/test-v2.ts
 ```
 
 Pour la documentation technique complète de l'architecture V2, consultez [`docs/REELSTICK_V2.md`](docs/REELSTICK_V2.md).
+
+
+---
+
+## Parcours simple : prompt -> vidéo
+
+1. Écris ton prompt sur l'écran **Créer**.
+2. Choisis **Français**, **English**, ou les deux (script, voix et sous-titres suivent la langue).
+3. Appuie sur **Générer ma vidéo** : la durée de chaque scène est pilotée par la narration réelle, plus une courte respiration, pour que la voix suive l'image sans décalage cumulatif.
+4. Télécharge le MP4 vertical 1080x1920 vérifié automatiquement (résolution, cadence, durée, piste audio).
+
+Les options style, qualité, voix et musique sont repliées dans **Options** ; la navigation tient en 3 entrées : Créer, Mes vidéos, Réglages.
+
+## Vérifier sans clés
+
+```bash
+# Tests de synchronisation voix/image, langues et export réel FFmpeg
+bun run test
+
+# Vidéo de démonstration locale (images et voix simulées, étiquetées démo)
+bun run demo
+```
+
+Pour une vraie génération, copie `.env.example` vers `.env`, renseigne `GEMINI_API_KEY` côté serveur, puis lance `bun run dev`.
