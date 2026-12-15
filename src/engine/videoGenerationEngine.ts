@@ -15,6 +15,8 @@ import {
   isGeminiTtsInCooldown,
 } from '../providers/voices/voiceProviders';
 import { GeminiSubtitleAlignmentProvider } from './subtitleEngine';
+// Voix locale sans clé : Piper ou espeak détectés sur la machine.
+import { LocalVoiceProvider, detectLocalTts } from '../providers/voices/localVoiceProvider';
 import { getCloudflareEnvPresence } from '../server/cloudflareClient';
 import { getLastGroqDiagnostic, isGroqConfigured } from '../server/groqClient';
 import { CostEstimateSummary } from '../types/jobs';
@@ -43,6 +45,7 @@ export const voiceProviders: Record<string, VoiceGenerationProvider> = {
   gemini_tts: new GeminiVoiceProvider(),
   cloudflare_aura_en: new CloudflareVoiceProvider(),
   elevenlabs_tts: new ElevenLabsVoiceProvider(),
+  local_tts: new LocalVoiceProvider(),
 };
 
 export const alignmentProvider: SubtitleAlignmentProvider = new GeminiSubtitleAlignmentProvider();
@@ -79,39 +82,43 @@ export function getActiveVideoProvider(preferredId?: string): VideoGenerationPro
   if (preferredId && videoProviders[preferredId]?.isConfigured()) {
     return videoProviders[preferredId];
   }
-  return videoProviders.gemini_veo_omni;
+  return getVideoProviderChain()[0] || videoProviders.gemini_veo_omni;
 }
 
 export function getActiveVoiceProvider(preferredId?: string): VoiceGenerationProvider {
   if (preferredId && voiceProviders[preferredId]?.isConfigured()) {
     return voiceProviders[preferredId];
   }
-  return voiceProviders.gemini_tts;
+  return getVoiceProviderChain('fr')[0] || voiceProviders.local_tts;
 }
 
 /**
- * Returns ordered fallback chain of configured voice providers for the target language:
- * - FR: Gemini 3.8 TTS (with RPM-aware pacing) -> ElevenLabs Multilingual v2 (if configured).
- * - EN: Gemini 3.8 TTS -> Cloudflare Workers AI Deepgram Aura-2 EN -> ElevenLabs.
+ * Chaîne vocale par langue, Gemini optionnel :
+ * - FR : ElevenLabs -> voix locale -> Gemini si clé présente.
+ * - EN : Cloudflare Aura-2 -> ElevenLabs -> voix locale -> Gemini si clé.
+ * Sans Gemini, la chaîne reste complète dès qu'un autre moteur existe.
  */
 export function getVoiceProviderChain(language: 'fr' | 'en' = 'fr'): VoiceGenerationProvider[] {
   const ordered: VoiceGenerationProvider[] = [];
-  const push = (p?: VoiceGenerationProvider) => {
-    if (p && p.isConfigured() && !ordered.some((o) => o.id === p.id)) {
-      ordered.push(p);
+  const push = (provider?: VoiceGenerationProvider) => {
+    if (provider && provider.isConfigured() && !ordered.some((o) => o.id === provider.id)) {
+      ordered.push(provider);
     }
   };
-  if (!isGeminiTtsInCooldown()) {
-    push(voiceProviders.gemini_tts);
-  }
-  if (language === 'en') {
-    push(voiceProviders.cloudflare_aura_en);
-  }
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  if (hasGemini && !isGeminiTtsInCooldown()) push(voiceProviders.gemini_tts);
+  if (language === 'en') push(voiceProviders.cloudflare_aura_en);
   push(voiceProviders.elevenlabs_tts);
-  if (isGeminiTtsInCooldown()) {
-    push(voiceProviders.gemini_tts);
-  }
+  // La voix locale n'entre que si un moteur réel est détecté pour la langue.
+  if (detectLocalTts(language)) push(voiceProviders.local_tts);
+  if (hasGemini && isGeminiTtsInCooldown()) push(voiceProviders.gemini_tts);
   return ordered;
+}
+
+// Fournisseurs vidéo réellement configurés : sans eux, on bascule
+// immédiatement sur l'animation cinéma FFmpeg, sans attente inutile.
+export function getVideoProviderChain(): VideoGenerationProvider[] {
+  return Object.values(videoProviders).filter((provider) => provider.isConfigured());
 }
 
 /**
@@ -160,8 +167,10 @@ export function buildGenerationEstimate(params: {
 
   const cfReady = imageProviders.cloudflare_flux.isConfigured();
   const imgEngineLabel = cfReady
-    ? 'Cloudflare FLUX.1 Schnell (secours Gemini)'
-    : 'Gemini Image';
+    ? 'Cloudflare FLUX.1 Schnell'
+    : process.env.GEMINI_API_KEY
+      ? 'Gemini Image'
+      : 'décors procéduraux locaux (sans clé)';
 
   const note = isStickman
     ? 'Mode Stickman 2.5D : narration, storyboard, voix off et montage MP4 complet.'
@@ -213,7 +222,7 @@ export function getProviderStatuses(): ProviderStatusSummary[] {
       configured: hasGroq,
       requiresPaidBilling: false,
       notes:
-        'Prioritaire pour Story Engine, reformulation narrative, traduction FR/EN et packs TikTok (secours automatique Gemini). Quotas gratuits : ~1 000 req/jour · 8 000 TPM.',
+        'Prioritaire pour Story Engine, reformulation narrative, traduction FR/EN et packs TikTok, sans Gemini. Secours : mode local.' ,
     },
     {
       id: 'gemini_story',
@@ -222,7 +231,7 @@ export function getProviderStatuses(): ProviderStatusSummary[] {
       model: 'gemini-4-hydrogen',
       configured: hasGemini,
       requiresPaidBilling: false,
-      notes: 'Juge multimodal 100 pts (images) et moteur de secours automatique pour toutes les tâches texte si Groq est indisponible.',
+      notes: 'Optionnel : juge multimodal 100 pts et secours texte. Sans clé Gemini, Groq ou le mode local prennent le relais.',
     },
     {
       id: 'cloudflare_flux',
@@ -289,7 +298,7 @@ export function getProviderStatuses(): ProviderStatusSummary[] {
       model: 'gemini-3.8-flash-lite-tts',
       configured: hasGemini,
       requiresPaidBilling: false,
-      notes: 'Synthèse vocale expressive native FR & EN avec gestion automatique des fenêtres RPM (secours Cloudflare Aura-2 en EN et ElevenLabs en FR/EN).',
+      notes: 'Optionnel : voix FR et EN si clé présente. Sans Gemini : ElevenLabs, Cloudflare en EN, ou voix locale.',
     },
     {
       id: 'cloudflare_aura_en',
@@ -317,6 +326,26 @@ export function getProviderStatuses(): ProviderStatusSummary[] {
       configured: hasGemini,
       requiresPaidBilling: false,
       notes: 'Alignement mot-à-mot des sous-titres avec repli énergétique WAV haute précision.',
+    },
+    {
+      id: 'local_tts',
+      category: 'voice',
+      name: 'Voix locale Piper / espeak (sans clé)',
+      model: detectLocalTts('fr')?.label || detectLocalTts('en')?.label || 'non détectée',
+      configured: Boolean(detectLocalTts('fr') || detectLocalTts('en')),
+      requiresPaidBilling: false,
+      notes:
+        'Voix FR et EN 100 % locale si Piper (modèle déclaré dans .env) ou espeak-ng est installé. Aucune clé, aucun envoi réseau.',
+    },
+    {
+      id: 'local_storyboard',
+      category: 'story',
+      name: 'Storyboard local (sans clé)',
+      model: 'reelstick-local',
+      configured: true,
+      requiresPaidBilling: false,
+      notes:
+        'Sans Groq ni Gemini, le storyboard est construit localement depuis ton prompt, avec décors procéduraux. Qualité plus simple, mais vidéo toujours produite.',
     },
     {
       id: 'ffmpeg_server',

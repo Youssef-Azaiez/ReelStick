@@ -37,7 +37,8 @@ function isGeminiHardDailyQuota(errMsg: string): boolean {
   return /PerDay|limit:\s*0|DAILY_QUOTA|billing\s+account/i.test(errMsg);
 }
 
-async function convertAudioToWavBuffer(inputBuffer: Buffer): Promise<Buffer> {
+// Convertit tout audio fournisseur en WAV mesurable pour la synchro voix/image.
+export async function convertAudioToWavBuffer(inputBuffer: Buffer): Promise<Buffer> {
   // Already valid RIFF WAV
   if (inputBuffer.length >= 44 && inputBuffer.subarray(0, 4).toString('ascii') === 'RIFF') {
     return inputBuffer;
@@ -368,7 +369,7 @@ export class CloudflareVoiceProvider implements VoiceGenerationProvider {
   async synthesize(req: VoiceGenerationRequest): Promise<VoiceGenerationResult> {
     if (req.language !== 'en') {
       throw new Error(
-        'Cloudflare Deepgram Aura-2 supporte uniquement l’anglais (EN) ; Gemini TTS ou ElevenLabs est requis pour le français.',
+        'Cloudflare Deepgram Aura-2 supporte uniquement l’anglais (EN) ; pour le français, utilise ElevenLabs, une voix locale (Piper/espeak) ou Gemini.',
       );
     }
     const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -485,26 +486,36 @@ export class ElevenLabsVoiceProvider implements VoiceGenerationProvider {
       throw new Error('ELEVENLABS_API_KEY non configurée sur le serveur.');
     }
     const voiceId = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
-    const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text: req.text.trim().slice(0, 750),
-        model_id: 'eleven_multilingual_v2',
-      }),
-    });
-    if (!resp.ok) {
-      throw new Error(`Erreur ElevenLabs (${resp.status}).`);
+    // Attente bornée : un fournisseur lent ne doit pas bloquer la génération.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30_000);
+    try {
+      const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text: req.text.trim().slice(0, 750),
+          model_id: 'eleven_multilingual_v2',
+        }),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) {
+        throw new Error(`Erreur ElevenLabs (${resp.status}).`);
+      }
+      // Conversion en WAV : la durée réelle pilote la scène et les sous-titres.
+      const wav = await convertAudioToWavBuffer(Buffer.from(await resp.arrayBuffer()));
+      return {
+        buffer: wav,
+        mimeType: 'audio/wav',
+        provider: this.id,
+        model: 'eleven_multilingual_v2',
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    return {
-      buffer: Buffer.from(await resp.arrayBuffer()),
-      mimeType: 'audio/mpeg',
-      provider: this.id,
-      model: 'eleven_multilingual_v2',
-    };
   }
 }

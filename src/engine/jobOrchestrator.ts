@@ -41,9 +41,22 @@ import {
   buildGenerationEstimate,
   getActiveVideoProvider,
   getImageProviderChain,
+  getVideoProviderChain,
   getVoiceProviderChain,
   shouldAnimateSceneWithAiVideo,
 } from './videoGenerationEngine';
+// Parallélisation bornée, déduplication et attentes bornées du pipeline.
+import {
+  concurrencyFromEnv,
+  createProgressThrottle,
+  groupByKey,
+  mapWithConcurrency,
+  withTimeout,
+} from './performance';
+// Décors procéduraux locaux : jamais d'écran vide sans fournisseur d'images.
+import { buildProceduralSceneSvg } from './localMode';
+// Message clair quand aucune voix n'est disponible pour la langue.
+import { missingVoiceMessage } from '../providers/voices/localVoiceProvider';
 
 export interface CreateJobInput {
   synopsis: string;
@@ -68,24 +81,47 @@ const activeControllers = new Map<string, AbortController>();
  */
 async function generateImageWithFallback(
   req: ImageGenerationRequest,
-): Promise<ImageGenerationResult> {
+): Promise<ImageGenerationResult | null> {
   const chain = getImageProviderChain();
-  if (chain.length === 0) {
-    throw new Error(
-      'Aucun fournisseur d’images configuré côté serveur (CLOUDFLARE_API_TOKEN ou GEMINI_API_KEY requis).',
-    );
-  }
-  let lastErr: unknown;
+  // Sans fournisseur d'images, l'appelant bascule sur les décors procéduraux.
+  if (chain.length === 0) return null;
   for (const provider of chain) {
     try {
-      return await provider.generateImage(req);
+      // Attente bornée par fournisseur : bascule rapide vers le secours.
+      return await withTimeout(provider.generateImage(req), 50_000, provider.name);
     } catch (err) {
-      lastErr = err;
       const { message } = extractApiError(err);
       console.warn(`[ImagePipeline] ${provider.id} a échoué, tentative secours: ${message}`);
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error('Échec de génération d’image sur tous les moteurs.');
+  return null;
+}
+
+// Fabrique et enregistre un décor procédural local pour une scène.
+function saveProceduralSceneImage(params: {
+  projectId: string;
+  scene: VideoScene;
+  sceneIndex: number;
+  promptHash: string;
+}): { assetId: string; url: string } {
+  const svg = buildProceduralSceneSvg({
+    prompt: params.scene.visualPrompt || params.scene.narration,
+    narration: params.scene.narration,
+    sceneIndex: params.sceneIndex,
+    includeStickman: true,
+  });
+  const asset = saveMediaAsset({
+    projectId: params.projectId,
+    sceneId: params.scene.id,
+    kind: 'scene_image',
+    buffer: Buffer.from(svg, 'utf8'),
+    mimeType: 'image/svg+xml',
+    provider: 'procedural_local',
+    model: 'reelstick-procedural-svg',
+    promptHash: params.promptHash,
+    metadata: { sceneNumber: params.sceneIndex + 1 },
+  });
+  return { assetId: asset.assetId, url: asset.url };
 }
 
 async function synthesizeVoiceWithFallback(req: {
@@ -96,12 +132,13 @@ async function synthesizeVoiceWithFallback(req: {
 }) {
   const chain = getVoiceProviderChain(req.language);
   if (chain.length === 0) {
-    throw new Error('Aucun fournisseur vocal configuré côté serveur.');
+    throw new Error(missingVoiceMessage(req.language));
   }
   let lastErr: unknown;
   for (const provider of chain) {
     try {
-      return await provider.synthesize(req);
+      // Attente bornée : un moteur vocal lent laisse la place au secours.
+      return await withTimeout(provider.synthesize(req), 45_000, provider.name);
     } catch (err) {
       lastErr = err;
       const { message } = extractApiError(err);
@@ -467,19 +504,24 @@ export async function runJobPipeline(jobId: string): Promise<void> {
   const controller = new AbortController();
   activeControllers.set(jobId, controller);
 
-  let job = loadGenerationJob(jobId);
-  if (!job) {
+  const loadedJob = loadGenerationJob(jobId);
+  if (!loadedJob) {
     activeControllers.delete(jobId);
     return;
   }
-  let project = loadServerProject(job.projectId);
-  if (!project) {
-    saveGenerationJob({ ...job, status: 'failed', error: 'Projet introuvable sur le serveur.' });
+  const loadedProject = loadServerProject(loadedJob.projectId);
+  if (!loadedProject) {
+    saveGenerationJob({ ...loadedJob, status: 'failed', error: 'Projet introuvable sur le serveur.' });
     activeControllers.delete(jobId);
     return;
   }
+  // Types non nuls explicites : les fermetures parallèles restent sûres.
+  let job: GenerationJob = loadedJob;
+  let project: VideoProject = loadedProject;
 
   job = saveGenerationJob({ ...job, status: 'running', error: undefined });
+  // La musique se charge en arrière-plan pendant les autres étapes.
+  const musicPromise = loadMusicBufferForExport(project.musicTrackId).catch(() => undefined);
 
   try {
     // STEP 1: Understanding your story
@@ -569,6 +611,7 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
                 costMode: job.costMode,
                 aspectRatio: '9:16',
               });
+              if (!out) throw new Error('Aucun fournisseur d’images disponible.');
               const asset = saveMediaAsset({
                 projectId: project.id,
                 kind: 'character_ref',
@@ -651,145 +694,160 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
       });
     }
 
-    // STEP 5: Generating real scene images (NEVER falls back to SVG/placeholders!)
+    // STEP 5: Images de scènes en parallèle borné, dédupliquées par prompt.
+    // Sans fournisseur d'images (ou style stickman), décors procéduraux
+    // locaux instantanés : jamais d'écran vide, jamais de blocage Gemini.
     if (!isStepDone(job, 'generating_images')) {
       if (checkAborted(jobId)) return;
-      if (job.visualStyle === 'stickman_2_5d') {
-        job = updateStep(job, 'generating_images', {
-          status: 'skipped',
-          completedItems: project.scenes.length,
-          totalItems: project.scenes.length,
-          detail: 'Mode Stickman 2.5D sélectionné (rendu vectoriel/canvas natif).',
-        });
-      } else {
-        const total = project.scenes.length;
-        const primaryImgName = getImageProviderChain()[0]?.name || 'Fournisseur images';
-        job = updateStep(job, 'generating_images', {
-          status: 'running',
-          startedAt: Date.now(),
-          completedItems: 0,
-          totalItems: total,
-          detail: `Génération d’images réelles via ${primaryImgName} (0/${total})...`,
-        });
+      const total = project.scenes.length;
+      const useProceduralOnly = job.visualStyle === 'stickman_2_5d' || getImageProviderChain().length === 0;
+      job = updateStep(job, 'generating_images', {
+        status: 'running',
+        startedAt: Date.now(),
+        completedItems: 0,
+        totalItems: total,
+        detail: useProceduralOnly
+          ? `Décors procéduraux locaux (0/${total})...`
+          : `Images de scènes en parallèle (0/${total})...`,
+      });
 
-        let generatedCount = 0;
-        let lastImgError: string | undefined;
-        let usedProviders = new Set<string>();
+      // Regroupe les scènes au visuel identique : un seul appel par groupe,
+      // le même asset est réutilisé entre scènes et entre FR et EN.
+      const pending = project.scenes
+        .map((scene, index) => ({ scene, index }))
+        .filter(({ scene }) => !scene.imageAssetId);
+      const promptOf = (scene: VideoScene) => composeEnrichedScenePrompt(scene, project.storyBible);
+      const hashOf = (scene: VideoScene) =>
+        computePromptHash(`scene_img|${job.visualStyle}|${promptOf(scene)}`);
+      const groups = [...groupByKey(pending, ({ scene }) => hashOf(scene)).values()];
+      const usedProviders = new Set<string>();
+      let proceduralCount = 0;
+      const shouldReport = createProgressThrottle(200);
+      let finishedScenes = total - pending.length;
 
-        for (let i = 0; i < project.scenes.length; i++) {
-          if (checkAborted(jobId)) return;
-          const scene = project.scenes[i];
-          if (scene.imageAssetId) {
-            generatedCount++;
-            if (scene.imageProvider) usedProviders.add(scene.imageProvider);
-            job = updateStep(job, 'generating_images', {
-              completedItems: generatedCount,
-              totalItems: total,
-              detail: `Image ${generatedCount}/${total} (déjà validée)`,
-            });
-            continue;
-          }
-
-          const fullPrompt = composeEnrichedScenePrompt(scene, project.storyBible);
-          const promptHash = computePromptHash(`scene_img|${scene.id}|${job.visualStyle}|${fullPrompt}`);
+      await mapWithConcurrency(
+        groups,
+        concurrencyFromEnv('REELSTICK_IMAGE_CONCURRENCY', 4),
+        async (group) => {
+          const first = group[0];
+          const promptHash = hashOf(first.scene);
           const cached = findCachedAssetByHash(project.id, 'scene_image', promptHash);
+          let assetId: string;
+          let url: string;
+          let provider: string;
+          let model: string | undefined;
 
           if (cached) {
-            scene.imageAssetId = cached.assetId;
-            scene.imageUrl = cached.url;
-            scene.imageProvider = cached.provider;
-            scene.imageModel = cached.model;
-            if (cached.provider) usedProviders.add(cached.provider);
-            recordProviderUsage({
-              jobId,
-              provider: cached.provider === 'cloudflare_flux' ? 'cloudflare' : 'gemini',
-              category: 'image',
-              model: cached.model || 'cached',
-              latencyMs: 0,
-              success: true,
-              cached: true,
+            assetId = cached.assetId;
+            url = cached.url;
+            provider = cached.provider || 'cache';
+            model = cached.model;
+          } else if (useProceduralOnly) {
+            const saved = saveProceduralSceneImage({
+              projectId: project.id,
+              scene: first.scene,
+              sceneIndex: first.index,
+              promptHash,
             });
-            generatedCount++;
+            assetId = saved.assetId;
+            url = saved.url;
+            provider = 'procedural_local';
+            model = 'reelstick-procedural-svg';
+            proceduralCount += group.length;
           } else {
-            try {
-              const refs = buildReferenceBuffersForScene(project.storyBible, scene.characterIds);
-              const out = await generateImageWithFallback({
-                projectId: project.id,
-                sceneId: scene.id,
-                jobId,
-                prompt: fullPrompt,
-                visualStyle: job.visualStyle,
-                costMode: job.costMode,
-                aspectRatio: '9:16',
-                referenceImages: refs,
-              });
+            const refs = buildReferenceBuffersForScene(project.storyBible, first.scene.characterIds);
+            const out = await generateImageWithFallback({
+              projectId: project.id,
+              sceneId: first.scene.id,
+              jobId,
+              prompt: promptOf(first.scene),
+              visualStyle: job.visualStyle,
+              costMode: job.costMode,
+              aspectRatio: '9:16',
+              referenceImages: refs,
+            });
+            if (out) {
               const asset = saveMediaAsset({
                 projectId: project.id,
-                sceneId: scene.id,
+                sceneId: first.scene.id,
                 kind: 'scene_image',
                 buffer: out.buffer,
                 mimeType: out.mimeType,
                 provider: out.provider,
                 model: out.model,
                 promptHash,
-                metadata: { sceneNumber: i + 1 },
+                metadata: { sceneNumber: first.index + 1 },
               });
-              scene.imageAssetId = asset.assetId;
-              scene.imageUrl = asset.url;
-              scene.imageProvider = out.provider;
-              scene.imageModel = out.model;
-              usedProviders.add(out.provider);
-              generatedCount++;
-            } catch (err) {
-              const { status, message } = extractApiError(err);
-              lastImgError = message;
-              if (status === 403 || status === 429) {
-                break;
-              }
+              assetId = asset.assetId;
+              url = asset.url;
+              provider = out.provider;
+              model = out.model;
+            } else {
+              // Tous les fournisseurs ont échoué : décor local plutôt qu'échec du job.
+              const saved = saveProceduralSceneImage({
+                projectId: project.id,
+                scene: first.scene,
+                sceneIndex: first.index,
+                promptHash,
+              });
+              assetId = saved.assetId;
+              url = saved.url;
+              provider = 'procedural_local';
+              model = 'reelstick-procedural-svg';
+              proceduralCount += group.length;
             }
           }
 
-          if (i === 0 && scene.imageUrl) {
-            project.coverImageUrl = scene.imageUrl;
+          usedProviders.add(provider);
+          for (const { scene } of group) {
+            scene.imageAssetId = assetId;
+            scene.imageUrl = url;
+            scene.imageProvider = provider;
+            scene.imageModel = model;
           }
-          project = saveServerProject(project);
-          job = updateStep(job, 'generating_images', {
-            completedItems: generatedCount,
-            totalItems: total,
-            detail: `Images réelles générées : ${generatedCount}/${total}`,
-          });
-        }
+          finishedScenes += group.length;
+          if (shouldReport() || finishedScenes >= total) {
+            job = updateStep(job, 'generating_images', {
+              completedItems: finishedScenes,
+              totalItems: total,
+              detail: `Images de scènes : ${finishedScenes}/${total}`,
+            });
+          }
+        },
+      );
 
-        if (generatedCount === 0 && lastImgError) {
-          job = updateStep(job, 'generating_images', {
-            status: 'failed',
-            completedItems: 0,
-            totalItems: total,
-            finishedAt: Date.now(),
-            error: lastImgError,
-            detail: 'Fournisseurs image indisponibles — aucune fausse image générée.',
-          });
-          throw new Error(`Impossible de générer les images de la vidéo : ${lastImgError}`);
-        } else {
-          const provLabel = Array.from(usedProviders).join(' + ') || primaryImgName;
-          job = updateStep(job, 'generating_images', {
-            status: 'completed',
-            completedItems: generatedCount,
-            totalItems: total,
-            finishedAt: Date.now(),
-            detail: lastImgError
-              ? `${generatedCount}/${total} images via ${provLabel} (${lastImgError.slice(0, 80)})`
-              : `${generatedCount}/${total} images réelles générées (${provLabel})`,
-          });
-        }
-      }
+      const firstImage = project.scenes.find((scene) => scene.imageUrl)?.imageUrl;
+      if (firstImage) project.coverImageUrl = firstImage;
+      project = saveServerProject(project);
+      const provLabel = [...usedProviders].join(' + ') || 'procédural local';
+      job = updateStep(job, 'generating_images', {
+        status: 'completed',
+        completedItems: total,
+        totalItems: total,
+        finishedAt: Date.now(),
+        detail:
+          proceduralCount > 0
+            ? `${total}/${total} visuels (${provLabel}, dont ${proceduralCount} décor(s) procédural(aux) local(aux))`
+            : `${total}/${total} images générées (${provLabel})`,
+      });
     }
 
-    // STEP 6: Multimodal Visual Consistency Quality Control (100-pt rubric, max 2 auto-retries)
+
+    // STEP 6: Contrôle qualité visuel multimodal, seulement avec Gemini.
+    // Sans clé Gemini, étape sautée proprement : la vidéo n'attend pas.
     if (!isStepDone(job, 'checking_consistency')) {
       if (checkAborted(jobId)) return;
-      const scenesWithImages = project.scenes.filter((s) => Boolean(s.imageAssetId));
-      if (scenesWithImages.length === 0 || !project.storyBible) {
+      const scenesWithImages = project.scenes.filter(
+        (scene) => Boolean(scene.imageAssetId) && scene.imageProvider !== 'procedural_local',
+      );
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        job = updateStep(job, 'checking_consistency', {
+          status: 'skipped',
+          completedItems: scenesWithImages.length,
+          totalItems: scenesWithImages.length,
+          detail: 'Contrôle visuel IA sauté (mode sans Gemini), décors et export vérifiés localement.',
+        });
+      } else if (scenesWithImages.length === 0 || !project.storyBible) {
         job = updateStep(job, 'checking_consistency', {
           status: 'skipped',
           detail: 'Aucune image raster générée à contrôler.',
@@ -803,94 +861,91 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           totalItems: total,
           detail: `Contrôle qualité visuel multimodal (0/${total})...`,
         });
-
         const maxQaAttempts = job.costMode === 'economy' ? 1 : 2;
-        let checked = 0;
         let passedCount = 0;
+        const shouldReport = createProgressThrottle(200);
 
-        for (let i = 0; i < project.scenes.length; i++) {
-          if (checkAborted(jobId)) return;
-          const scene = project.scenes[i];
-          if (!scene.imageAssetId) continue;
-          if (scene.imageQuality?.passed) {
-            checked++;
-            passedCount++;
-            continue;
-          }
-
-          const structured = toStructuredScene(scene, i);
-          let bestAssetId = scene.imageAssetId;
-          let bestUrl = scene.imageUrl;
-          let bestQuality: QualityCheckResult | undefined = scene.imageQuality;
-
-          for (let attempt = 1; attempt <= maxQaAttempts; attempt++) {
-            const mediaData = readMediaAssetBuffer(scene.imageAssetId);
-            if (!mediaData) break;
-            try {
-              const qa = await evaluateSceneImageQuality({
-                imageBuffer: mediaData.buffer,
-                mimeType: mediaData.record.mimeType,
-                scene: structured,
-                bible: project.storyBible!,
-                attempt,
-              });
-
-              if (!bestQuality || qa.scores.totalScore >= bestQuality.scores.totalScore) {
-                bestQuality = qa;
-                bestAssetId = scene.imageAssetId;
-                bestUrl = scene.imageUrl;
-              }
-
-              if (qa.passed || attempt >= maxQaAttempts || !qa.correctivePrompt) {
+        // Contrôles en parallèle borné : chaque scène est indépendante.
+        await mapWithConcurrency(
+          project.scenes.map((scene, index) => ({ scene, index })).filter(({ scene }) => scene.imageAssetId && scene.imageProvider !== 'procedural_local'),
+          concurrencyFromEnv('REELSTICK_QA_CONCURRENCY', 3),
+          async ({ scene, index }) => {
+            if (scene.imageQuality?.passed) {
+              passedCount++;
+              return;
+            }
+            const structured = toStructuredScene(scene, index);
+            let bestAssetId = scene.imageAssetId;
+            let bestUrl = scene.imageUrl;
+            let bestQuality: QualityCheckResult | undefined = scene.imageQuality;
+            for (let attempt = 1; attempt <= maxQaAttempts; attempt++) {
+              const mediaData = readMediaAssetBuffer(scene.imageAssetId!);
+              if (!mediaData) break;
+              try {
+                const qa = await withTimeout(
+                  evaluateSceneImageQuality({
+                    imageBuffer: mediaData.buffer,
+                    mimeType: mediaData.record.mimeType,
+                    scene: structured,
+                    bible: project.storyBible!,
+                    attempt,
+                  }),
+                  35_000,
+                  'Contrôle visuel',
+                );
+                if (!bestQuality || qa.scores.totalScore >= bestQuality.scores.totalScore) {
+                  bestQuality = qa;
+                  bestAssetId = scene.imageAssetId;
+                  bestUrl = scene.imageUrl;
+                }
+                if (qa.passed || attempt >= maxQaAttempts || !qa.correctivePrompt) break;
+                const refs = buildReferenceBuffersForScene(project.storyBible, scene.characterIds);
+                const regen = await generateImageWithFallback({
+                  projectId: project.id,
+                  sceneId: scene.id,
+                  prompt: `${composeEnrichedScenePrompt(scene, project.storyBible)}\nCORRECTION REQUIRED: ${qa.correctivePrompt}`,
+                  visualStyle: job.visualStyle,
+                  costMode: job.costMode,
+                  aspectRatio: '9:16',
+                  referenceImages: refs,
+                });
+                if (!regen) break;
+                const newAsset = saveMediaAsset({
+                  projectId: project.id,
+                  sceneId: scene.id,
+                  kind: 'scene_image',
+                  buffer: regen.buffer,
+                  mimeType: regen.mimeType,
+                  provider: regen.provider,
+                  model: regen.model,
+                  metadata: { sceneNumber: index + 1, qaAttempt: attempt + 1 },
+                });
+                scene.imageAssetId = newAsset.assetId;
+                scene.imageUrl = newAsset.url;
+              } catch {
                 break;
               }
-
-              const refs = buildReferenceBuffersForScene(project.storyBible, scene.characterIds);
-              const correctedPrompt = `${composeEnrichedScenePrompt(scene, project.storyBible)}\nCORRECTION REQUIRED: ${qa.correctivePrompt}`;
-              const regen = await generateImageWithFallback({
-                projectId: project.id,
-                sceneId: scene.id,
-                prompt: correctedPrompt,
-                visualStyle: job.visualStyle,
-                costMode: job.costMode,
-                aspectRatio: '9:16',
-                referenceImages: refs,
-              });
-              const newAsset = saveMediaAsset({
-                projectId: project.id,
-                sceneId: scene.id,
-                kind: 'scene_image',
-                buffer: regen.buffer,
-                mimeType: regen.mimeType,
-                provider: regen.provider,
-                model: regen.model,
-                metadata: { sceneNumber: i + 1, qaAttempt: attempt + 1 },
-              });
-              scene.imageAssetId = newAsset.assetId;
-              scene.imageUrl = newAsset.url;
-            } catch {
-              break;
             }
-          }
+            scene.imageAssetId = bestAssetId;
+            scene.imageUrl = bestUrl;
+            scene.imageQuality = bestQuality;
+            if (bestQuality?.passed) passedCount++;
+          },
+          (completed) => {
+            if (shouldReport() || completed >= total) {
+              job = updateStep(job, 'checking_consistency', {
+                completedItems: completed,
+                totalItems: total,
+                detail: `QA visuel : ${completed}/${total} analysées`,
+              });
+            }
+          },
+        );
 
-          // Always preserve the highest-scoring image (never lose a validated asset!)
-          scene.imageAssetId = bestAssetId;
-          scene.imageUrl = bestUrl;
-          scene.imageQuality = bestQuality;
-          if (bestQuality?.passed) passedCount++;
-          checked++;
-          project = saveServerProject(project);
-
-          job = updateStep(job, 'checking_consistency', {
-            completedItems: checked,
-            totalItems: total,
-            detail: `QA visuel : ${checked}/${total} analysées · ${passedCount} validées (≥80/100)`,
-          });
-        }
-
+        project = saveServerProject(project);
         job = updateStep(job, 'checking_consistency', {
           status: 'completed',
-          completedItems: checked,
+          completedItems: total,
           totalItems: total,
           finishedAt: Date.now(),
           detail: `${passedCount}/${total} scènes validées ≥80/100`,
@@ -898,35 +953,36 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
       }
     }
 
-    // STEP 7: Animating scenes (Image-to-Video via Veo/Omni/Kling/Runway)
+
+    // STEP 7: Animation vidéo IA seulement si un moteur est configuré.
+    // Sinon, bascule immédiate sur l'animation cinéma FFmpeg, sans attente.
     if (!isStepDone(job, 'animating_scenes')) {
       if (checkAborted(jobId)) return;
-      const currentCostMode = job.costMode;
-      const currentVisualStyle = job.visualStyle;
-      const totalScenesCount = project.scenes.length;
       const targets = project.scenes
         .map((scene, idx) => ({ scene, idx }))
         .filter(
           ({ scene, idx }) =>
             Boolean(scene.imageAssetId) &&
+            scene.imageProvider !== 'procedural_local' &&
             shouldAnimateSceneWithAiVideo({
-              costMode: currentCostMode,
-              visualStyle: currentVisualStyle,
+              costMode: job.costMode,
+              visualStyle: job.visualStyle,
               sceneIndex: idx,
-              totalScenes: totalScenesCount,
+              totalScenes: project.scenes.length,
             }),
         );
+      const videoChain = getVideoProviderChain();
 
-      if (targets.length === 0) {
+      if (targets.length === 0 || videoChain.length === 0) {
         job = updateStep(job, 'animating_scenes', {
           status: 'skipped',
           detail:
-            job.costMode === 'economy'
-              ? 'Mode Economy : mouvements caméra cinéma FFmpeg sur images HD.'
-              : 'Aucune image source éligible pour l’animation vidéo IA.',
+            videoChain.length === 0
+              ? 'Aucun moteur vidéo IA configuré : animation cinéma FFmpeg (zoom/pan + transitions) appliquée.'
+              : 'Mode Economy ou style stickman : mouvements caméra cinéma FFmpeg.',
         });
       } else {
-        const videoProvider = getActiveVideoProvider();
+        const videoProvider = videoChain[0];
         job = updateStep(job, 'animating_scenes', {
           status: 'running',
           startedAt: Date.now(),
@@ -934,64 +990,72 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           totalItems: targets.length,
           detail: `Animation Image-to-Video IA (0/${targets.length})...`,
         });
-
         let animated = 0;
         let lastVidError: string | undefined;
+        const shouldReport = createProgressThrottle(200);
 
-        for (const { scene, idx } of targets) {
-          if (checkAborted(jobId)) return;
-          if (scene.videoAssetId) {
-            animated++;
-            continue;
-          }
-          const imgData = scene.imageAssetId ? readMediaAssetBuffer(scene.imageAssetId) : null;
-          if (!imgData) continue;
+        // Clips en parallèle borné, chaque scène est indépendante.
+        await mapWithConcurrency(
+          targets,
+          concurrencyFromEnv('REELSTICK_VIDEO_CONCURRENCY', 2),
+          async ({ scene, idx }) => {
+            if (scene.videoAssetId) {
+              animated++;
+              return;
+            }
+            const imgData = scene.imageAssetId ? readMediaAssetBuffer(scene.imageAssetId) : null;
+            if (!imgData) return;
+            try {
+              const out = await withTimeout(
+                videoProvider.generateClip({
+                  projectId: project.id,
+                  sceneId: scene.id,
+                  prompt:
+                    scene.animationPrompt ||
+                    `Smooth cinematic ${scene.camera} motion bringing this scene naturally to life`,
+                  cameraMovement: scene.camera || 'zoom_in',
+                  durationSec: Math.max(3, Math.min(8, Math.round(scene.durationSec || 5))),
+                  aspectRatio: '9:16',
+                  sourceImage: {
+                    mimeType: imgData.record.mimeType,
+                    base64Data: imgData.buffer.toString('base64'),
+                  },
+                }),
+                240_000,
+                videoProvider.name,
+              );
+              const vAsset = saveMediaAsset({
+                projectId: project.id,
+                sceneId: scene.id,
+                kind: 'scene_video',
+                buffer: out.buffer,
+                mimeType: out.mimeType,
+                provider: out.provider,
+                model: out.model,
+                durationSec: out.durationSec,
+                metadata: { sceneNumber: idx + 1 },
+              });
+              scene.videoAssetId = vAsset.assetId;
+              scene.videoUrl = vAsset.url;
+              scene.videoProvider = out.provider;
+              scene.videoDurationSec = out.durationSec;
+              animated++;
+            } catch (err) {
+              lastVidError = extractApiError(err).message;
+            }
+          },
+          (completed) => {
+            if (shouldReport() || completed >= targets.length) {
+              job = updateStep(job, 'animating_scenes', {
+                completedItems: completed,
+                totalItems: targets.length,
+                detail: `Clips vidéo IA : ${animated}/${targets.length}`,
+              });
+            }
+          },
+        );
 
-          try {
-            const out = await videoProvider.generateClip({
-              projectId: project.id,
-              sceneId: scene.id,
-              prompt:
-                scene.animationPrompt ||
-                `Smooth cinematic ${scene.camera} motion bringing this scene naturally to life`,
-              cameraMovement: scene.camera || 'zoom_in',
-              durationSec: Math.max(3, Math.min(8, Math.round(scene.durationSec || 5))),
-              aspectRatio: '9:16',
-              sourceImage: {
-                mimeType: imgData.record.mimeType,
-                base64Data: imgData.buffer.toString('base64'),
-              },
-            });
-            const vAsset = saveMediaAsset({
-              projectId: project.id,
-              sceneId: scene.id,
-              kind: 'scene_video',
-              buffer: out.buffer,
-              mimeType: out.mimeType,
-              provider: out.provider,
-              model: out.model,
-              durationSec: out.durationSec,
-              metadata: { sceneNumber: idx + 1 },
-            });
-            scene.videoAssetId = vAsset.assetId;
-            scene.videoUrl = vAsset.url;
-            scene.videoProvider = out.provider;
-            scene.videoDurationSec = out.durationSec;
-            animated++;
-            project = saveServerProject(project);
-          } catch (err) {
-            const { status, message } = extractApiError(err);
-            lastVidError = message;
-            if (status === 403 || status === 429) break;
-          }
-
-          job = updateStep(job, 'animating_scenes', {
-            completedItems: animated,
-            totalItems: targets.length,
-            detail: `Clips vidéo IA : ${animated}/${targets.length}`,
-          });
-        }
-
+        project = saveServerProject(project);
         job = updateStep(job, 'animating_scenes', {
           status: animated > 0 ? 'completed' : 'skipped',
           completedItems: animated,
@@ -1000,12 +1064,14 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           detail:
             animated > 0
               ? `${animated}/${targets.length} clips vidéo IA natifs générés (+ animation cinéma FFmpeg sur le reste)`
-              : `0 clip vidéo IA natif (compte vidéo facturé requis : Veo/Kling/Runway) — animation cinéma FFmpeg (zoom/pan + transitions fluides) appliquée.${lastVidError ? ` (${lastVidError.slice(0, 70)})` : ''}`,
+              : `0 clip vidéo IA natif — animation cinéma FFmpeg appliquée.${lastVidError ? ` (${lastVidError.slice(0, 70)})` : ''}`,
         });
       }
     }
 
-    // STEP 8 & 9: Creating French & English Voiceovers (Gemini TTS -> automatic fallback Cloudflare MeloTTS)
+
+    // STEP 8 & 9: Voix FR et EN en parallèle borné, sans pause artificielle.
+    // Chaînes sans Gemini : ElevenLabs, Cloudflare (EN), voix locale.
     for (const lang of ['fr', 'en'] as const) {
       const stepKey: GenerationStepKey = lang === 'fr' ? 'creating_voice_fr' : 'creating_voice_en';
       if (isStepDone(job, stepKey)) continue;
@@ -1019,30 +1085,39 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
         continue;
       }
 
+      const chain = getVoiceProviderChain(lang);
+      if (chain.length === 0) throw new Error(missingVoiceMessage(lang));
+
       const total = project.scenes.length;
       job = updateStep(job, stepKey, {
         status: 'running',
         startedAt: Date.now(),
         completedItems: 0,
         totalItems: total,
-        detail: `Synthèse vocale ${lang.toUpperCase()} (0/${total})...`,
+        detail: `Synthèse vocale ${lang.toUpperCase()} via ${chain.map((provider) => provider.name).join(' → ')} (0/${total})...`,
       });
 
-      let voiced = 0;
+      // Regroupe les narrations identiques : une seule synthèse par texte.
+      const pending = project.scenes
+        .map((scene, index) => ({
+          scene,
+          index,
+          text: (scene.localized?.[lang]?.narration || scene.narration || '').trim(),
+        }))
+        .filter((entry) => entry.text && !entry.scene.localized?.[lang]?.audioAssetId);
+      const groups = [...groupByKey(pending, (entry) => `${lang}|${project.voice}|${entry.text}`).values()];
       const usedVoiceProviders = new Set<string>();
-      for (let i = 0; i < project.scenes.length; i++) {
-        if (checkAborted(jobId)) return;
-        const scene = project.scenes[i];
-        const loc = scene.localized?.[lang];
-        const spokenText = (loc?.narration || scene.narration || '').trim();
-        if (!spokenText) continue;
+      let voiced = total - pending.length;
+      const shouldReport = createProgressThrottle(200);
+      // Gemini seul reste prudent sur les quotas, les autres moteurs vont vite.
+      const voiceConcurrency =
+        chain.length === 1 && chain[0].id === 'gemini_tts'
+          ? 2
+          : concurrencyFromEnv('REELSTICK_VOICE_CONCURRENCY', 4);
 
-        if (loc?.audioAssetId) {
-          voiced++;
-          continue;
-        }
-
-        const hash = computePromptHash(`tts|${lang}|${project.voice}|${spokenText}`);
+      await mapWithConcurrency(groups, voiceConcurrency, async (group) => {
+        const first = group[0];
+        const hash = computePromptHash(`tts|${lang}|${project.voice}|${first.text}`);
         const cached = findCachedAssetByHash(project.id, 'voice_audio', hash);
         let audioBuffer: Buffer;
         let assetId: string;
@@ -1055,11 +1130,8 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           audioUrl = cached.url;
           if (cached.provider) usedVoiceProviders.add(cached.provider);
         } else {
-          if (voiced > 0) {
-            await new Promise((r) => setTimeout(r, 1500));
-          }
           const out = await synthesizeVoiceWithFallback({
-            text: spokenText,
+            text: first.text,
             language: lang,
             voice: project.voice,
             jobId,
@@ -1068,7 +1140,7 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           usedVoiceProviders.add(out.provider);
           const saved = saveMediaAsset({
             projectId: project.id,
-            sceneId: scene.id,
+            sceneId: first.scene.id,
             kind: 'voice_audio',
             buffer: out.buffer,
             mimeType: out.mimeType,
@@ -1082,41 +1154,44 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
         }
 
         const wavInfo = analyzeWavBufferServer(audioBuffer);
-        if (!scene.localized) scene.localized = {};
-        scene.localized[lang] = {
-          beatLabel: loc?.beatLabel || scene.beatLabel,
-          narration: spokenText,
-          propPrimaryText: loc?.propPrimaryText || '',
-          propSecondaryText: loc?.propSecondaryText,
-          audioAssetId: assetId,
-          audioUrl,
-          audioDurationSec: wavInfo.durationSec,
-          speechStartSec: wavInfo.speechStartSec,
-          speechEndSec: wavInfo.speechEndSec,
-          speechEnvelope: wavInfo.speechEnvelope,
-        };
-
-        if (lang === project.language) {
-          scene.audioAssetId = assetId;
-          scene.audioUrl = audioUrl;
-          scene.audioDurationSec = wavInfo.durationSec;
-          // L'image reste le temps de la voix, plus une courte respiration constante.
-          scene.durationSec = sceneScreenDurationSec({ audioDurationSec: wavInfo.durationSec }, false);
-          scene.speechStartSec = wavInfo.speechStartSec;
-          scene.speechEndSec = wavInfo.speechEndSec;
-          scene.speechEnvelope = wavInfo.speechEnvelope;
+        for (const { scene, text } of group) {
+          const loc = scene.localized?.[lang];
+          if (!scene.localized) scene.localized = {};
+          scene.localized[lang] = {
+            beatLabel: loc?.beatLabel || scene.beatLabel,
+            narration: text,
+            propPrimaryText: loc?.propPrimaryText || '',
+            propSecondaryText: loc?.propSecondaryText,
+            audioAssetId: assetId,
+            audioUrl,
+            audioDurationSec: wavInfo.durationSec,
+            speechStartSec: wavInfo.speechStartSec,
+            speechEndSec: wavInfo.speechEndSec,
+            speechEnvelope: wavInfo.speechEnvelope,
+          };
+          if (lang === project.language) {
+            scene.audioAssetId = assetId;
+            scene.audioUrl = audioUrl;
+            scene.audioDurationSec = wavInfo.durationSec;
+            // L'image reste le temps de la voix, plus une courte respiration.
+            scene.durationSec = sceneScreenDurationSec({ audioDurationSec: wavInfo.durationSec }, false);
+            scene.speechStartSec = wavInfo.speechStartSec;
+            scene.speechEndSec = wavInfo.speechEndSec;
+            scene.speechEnvelope = wavInfo.speechEnvelope;
+          }
         }
+        voiced += group.length;
+        if (shouldReport() || voiced >= total) {
+          job = updateStep(job, stepKey, {
+            completedItems: voiced,
+            totalItems: total,
+            detail: `Voix ${lang.toUpperCase()} : ${voiced}/${total} scènes`,
+          });
+        }
+      });
 
-        voiced++;
-        project = saveServerProject(project);
-        job = updateStep(job, stepKey, {
-          completedItems: voiced,
-          totalItems: total,
-          detail: `Voix ${lang.toUpperCase()} : ${voiced}/${total} scènes`,
-        });
-      }
-
-      const voiceProvLabel = Array.from(usedVoiceProviders).join(' + ') || 'TTS';
+      project = saveServerProject(project);
+      const voiceProvLabel = [...usedVoiceProviders].join(' + ') || chain[0].name;
       job = updateStep(job, stepKey, {
         status: 'completed',
         completedItems: voiced,
@@ -1126,27 +1201,31 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
       });
     }
 
-    // STEP 10: Synchronizing word-level subtitles
+
+    // STEP 10: Sous-titres alignés en parallèle, alignement local sans Gemini.
     if (!isStepDone(job, 'synchronizing_subtitles')) {
       if (checkAborted(jobId)) return;
-      const total = project.scenes.length * job.languages.length;
+      const tasks = job.languages.flatMap((lang) =>
+        project.scenes.map((scene) => ({ lang, scene })),
+      );
+      const total = tasks.length;
       job = updateStep(job, 'synchronizing_subtitles', {
         status: 'running',
         startedAt: Date.now(),
         completedItems: 0,
         totalItems: total,
-        detail: 'Alignement mot-à-mot des sous-titres FR & EN...',
+        detail: 'Alignement mot-à-mot des sous-titres...',
       });
+      const shouldReport = createProgressThrottle(200);
 
-      let aligned = 0;
-      for (const lang of job.languages) {
-        for (const scene of project.scenes) {
-          if (checkAborted(jobId)) return;
+      await mapWithConcurrency(
+        tasks,
+        concurrencyFromEnv('REELSTICK_SUBTITLE_CONCURRENCY', 4),
+        async ({ lang, scene }) => {
           const loc = scene.localized?.[lang];
           const text = (loc?.narration || scene.narration || '').trim();
           const dur = loc?.audioDurationSec || scene.durationSec || 4;
           const audioData = loc?.audioAssetId ? readMediaAssetBuffer(loc.audioAssetId) : null;
-
           const words = await alignmentProvider.alignWords({
             audioBuffer: audioData?.buffer || Buffer.alloc(0),
             mimeType: audioData?.record.mimeType || 'audio/wav',
@@ -1154,28 +1233,50 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
             language: lang,
             durationSec: dur,
           });
-
-          if (scene.localized?.[lang]) {
-            scene.localized[lang]!.wordTimestamps = words;
+          if (scene.localized?.[lang]) scene.localized[lang]!.wordTimestamps = words;
+          if (lang === project.language) scene.wordTimestamps = words;
+        },
+        (completed) => {
+          if (shouldReport() || completed >= total) {
+            job = updateStep(job, 'synchronizing_subtitles', {
+              completedItems: completed,
+              totalItems: total,
+              detail: `Sous-titres alignés : ${completed}/${total}`,
+            });
           }
-          if (lang === project.language) {
-            scene.wordTimestamps = words;
-          }
-          aligned++;
-        }
-      }
+        },
+      );
 
       project = saveServerProject(project);
       job = updateStep(job, 'synchronizing_subtitles', {
         status: 'completed',
-        completedItems: aligned,
+        completedItems: total,
         totalItems: total,
         finishedAt: Date.now(),
         detail: `Sous-titres mot-à-mot alignés (${job.languages.map((l) => l.toUpperCase()).join(' + ')})`,
       });
     }
 
-    // STEP 11: Real Automatic Server-Side FFmpeg MP4 Assembly + Mandatory FFprobe Integrity Verification
+
+    // Le pack de publication part en parallèle de l'encodage : il ne
+    // dépend que du titre et du synopsis, inutile d'attendre le MP4.
+    const publicationPromise = isStepDone(job, 'preparing_publication_pack')
+      ? null
+      : generatePublicationPack({
+          titleFr: project.localizedMeta?.fr?.title || project.title,
+          titleEn: project.localizedMeta?.en?.title || project.title,
+          synopsis: project.sourceStory,
+          analysis: project.storyAnalysis,
+          totalChapters: Math.max(1, Math.ceil(job.targetMinutes)),
+        }).then(
+          (pack) => ({ pack, error: null as Error | null }),
+          (error: unknown) => ({
+            pack: null,
+            error: error instanceof Error ? error : new Error(String(error)),
+          }),
+        );
+
+    // STEP 11: Montage FFmpeg 1080×1920, exports FR/EN en parallèle borné.
     if (!isStepDone(job, 'editing_video')) {
       if (checkAborted(jobId)) return;
       const exportLangs = job.languages.length > 0 ? job.languages : [project.language];
@@ -1193,65 +1294,67 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
       }
 
       const includeSubtitles = job.includeSubtitles !== false;
-      const musicBuffer = await loadMusicBufferForExport(project.musicTrackId);
+      const musicBuffer = await musicPromise;
       const aiVideoClipCount = project.scenes.filter((s) => Boolean(s.videoAssetId)).length;
       const finalExports: Partial<Record<'fr' | 'en', FinalMp4ExportMeta>> = {
         ...(project.finalExports || {}),
       };
 
       let renderedCount = 0;
-      for (const lang of exportLangs) {
-        if (checkAborted(jobId)) return;
-        job = updateStep(job, 'editing_video', {
-          completedItems: renderedCount,
-          totalItems: exportLangs.length,
-          detail: `Encodage MP4 ${lang.toUpperCase()} + mixage audio + vérification FFprobe...`,
-        });
+      // Les deux langues s'encodent en même temps, concurrence bornée à 2.
+      await mapWithConcurrency(
+        exportLangs,
+        concurrencyFromEnv('REELSTICK_EXPORT_CONCURRENCY', 2),
+        async (lang) => {
+          const exported = await exportProjectToServerMp4({
+            project,
+            language: lang,
+            includeSubtitles,
+            includeMusic: Boolean(musicBuffer),
+            musicVolume: 0.16,
+            musicBuffer,
+            resolution: '1080p',
+          });
 
-        const exported = await exportProjectToServerMp4({
-          project,
-          language: lang,
-          includeSubtitles,
-          includeMusic: Boolean(musicBuffer),
-          musicVolume: 0.16,
-          musicBuffer,
-          resolution: '1080p',
-        });
+          // Vérification stricte du fichier final par FFprobe.
+          const mp4DiskPath = getAssetFilePath(exported.asset);
+          if (!exported.probe.valid || !mp4DiskPath || !fs.existsSync(mp4DiskPath)) {
+            throw new Error(
+              `Échec de vérification du fichier MP4 final (${lang.toUpperCase()}) par FFprobe.`,
+            );
+          }
 
-        // Strict integrity verification: file must exist on disk and pass ffprobe
-        const mp4DiskPath = getAssetFilePath(exported.asset);
-        if (!exported.probe.valid || !mp4DiskPath || !fs.existsSync(mp4DiskPath)) {
-          throw new Error(
-            `Échec de vérification du fichier MP4 final (${lang.toUpperCase()}) par FFprobe.`,
-          );
-        }
-
-        finalExports[lang] = {
-          language: lang,
-          mp4AssetId: exported.asset.assetId,
-          mp4Url: exported.asset.url,
-          downloadUrl: `${exported.asset.url}?download=1`,
-          srtAssetId: exported.srtAsset.assetId,
-          srtUrl: exported.srtAsset.url,
-          srtDownloadUrl: `${exported.srtAsset.url}?download=1`,
-          durationSec: exported.probe.durationSec,
-          width: exported.probe.width,
-          height: exported.probe.height,
-          fps: exported.probe.fps,
-          sizeBytes: exported.probe.sizeBytes,
-          codecVideo: exported.probe.codecVideo,
-          codecAudio: exported.probe.codecAudio,
-          verifiedByFfprobe: exported.probe.valid,
-          hasAiVideoClips: aiVideoClipCount > 0,
-          aiVideoClipCount,
-          sceneCount: exported.sceneCount,
-          includeSubtitles,
-          includeMusic: Boolean(musicBuffer),
-          createdAt: Date.now(),
-        };
-
-        renderedCount++;
-      }
+          finalExports[lang] = {
+            language: lang,
+            mp4AssetId: exported.asset.assetId,
+            mp4Url: exported.asset.url,
+            downloadUrl: `${exported.asset.url}?download=1`,
+            srtAssetId: exported.srtAsset.assetId,
+            srtUrl: exported.srtAsset.url,
+            srtDownloadUrl: `${exported.srtAsset.url}?download=1`,
+            durationSec: exported.probe.durationSec,
+            width: exported.probe.width,
+            height: exported.probe.height,
+            fps: exported.probe.fps,
+            sizeBytes: exported.probe.sizeBytes,
+            codecVideo: exported.probe.codecVideo,
+            codecAudio: exported.probe.codecAudio,
+            verifiedByFfprobe: exported.probe.valid,
+            hasAiVideoClips: aiVideoClipCount > 0,
+            aiVideoClipCount,
+            sceneCount: exported.sceneCount,
+            includeSubtitles,
+            includeMusic: Boolean(musicBuffer),
+            createdAt: Date.now(),
+          };
+          renderedCount++;
+          job = updateStep(job, 'editing_video', {
+            completedItems: renderedCount,
+            totalItems: exportLangs.length,
+            detail: `MP4 ${lang.toUpperCase()} encodé et vérifié (${renderedCount}/${exportLangs.length})`,
+          });
+        },
+      );
 
       const primaryMeta = finalExports[project.language] || finalExports.fr || finalExports.en;
       if (!primaryMeta || !primaryMeta.verifiedByFfprobe) {
@@ -1279,14 +1382,12 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
         startedAt: Date.now(),
         detail: 'Rédaction des titres, descriptions et hashtags thématiques FR + EN...',
       });
-      const totalChapters = Math.max(1, Math.ceil(job.targetMinutes));
-      const pack = await generatePublicationPack({
-        titleFr: project.localizedMeta?.fr?.title || project.title,
-        titleEn: project.localizedMeta?.en?.title || project.title,
-        synopsis: project.sourceStory,
-        analysis: project.storyAnalysis,
-        totalChapters,
-      });
+      // Résultat du pack lancé en parallèle de l'encodage, déjà prêt ici.
+      const publicationResult = publicationPromise ? await publicationPromise : null;
+      if (!publicationResult?.pack) {
+        throw publicationResult?.error || new Error('Pack de publication indisponible.');
+      }
+      const pack = publicationResult.pack;
 
       const activePack = pack[project.language];
       project = saveServerProject({
@@ -1392,6 +1493,12 @@ export async function regenerateSingleSceneImage(params: {
     referenceImages: refs,
   });
 
+  if (!out) {
+    throw new Error(
+      'Aucun fournisseur d’images disponible pour régénérer cette scène. ' +
+        'Ajoute Cloudflare ou Gemini dans .env, ou garde le décor procédural actuel.',
+    );
+  }
   const saved = saveMediaAsset({
     projectId: project.id,
     sceneId: scene.id,

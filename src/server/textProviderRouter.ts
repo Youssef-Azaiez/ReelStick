@@ -1,5 +1,7 @@
 import { groqChatJson, isGroqConfigured, isGroqInCooldown, sanitizeGroqError } from './groqClient';
 import { recordProviderUsage } from './usageTracker';
+// Attente bornée par fournisseur pour basculer vite vers le secours.
+import { withTimeout } from '../engine/performance';
 
 /**
  * Strictly text-only tasks eligible for Groq priority routing.
@@ -17,7 +19,7 @@ export type GroqEligibleTextTask =
 
 export interface RoutedTextResult<T> {
   data: T;
-  provider: 'groq' | 'gemini';
+  provider: 'groq' | 'gemini' | 'local';
   model: string;
   latencyMs: number;
   fallbackUsed: boolean;
@@ -33,8 +35,10 @@ export interface RoutedTextJsonParams<T> {
   groqTemperature?: number;
   /** Optional structural validator; if Groq output fails validation, cleanly falls back to Gemini. */
   validate?: (candidate: unknown) => candidate is T;
-  /** Gemini fallback executor (used automatically if Groq is unconfigured, rate-limited, or errors). */
-  geminiFallback: () => Promise<T>;
+  /** Gemini fallback executor, only called when a Gemini key is actually configured. */
+  geminiFallback?: () => Promise<T>;
+  /** Local deterministic fallback: guarantees a result with zero keys at all. */
+  localFallback?: () => Promise<T> | T;
   /** Optional override for testing/mocking the Groq call cleanly without network. */
   groqExecutor?: typeof groqChatJson;
 }
@@ -68,13 +72,17 @@ export async function routeStructuredTextJson<T>(
     const exec = params.groqExecutor || groqChatJson;
     const groqStart = Date.now();
     try {
-      const groqRes = await exec<T>({
-        tier: params.groqTier,
-        systemPrompt: params.groqSystemPrompt,
-        userPrompt: params.groqUserPrompt,
-        maxTokens: params.groqMaxTokens,
-        temperature: params.groqTemperature,
-      });
+      const groqRes = await withTimeout(
+        exec<T>({
+          tier: params.groqTier,
+          systemPrompt: params.groqSystemPrompt,
+          userPrompt: params.groqUserPrompt,
+          maxTokens: params.groqMaxTokens,
+          temperature: params.groqTemperature,
+        }),
+        30_000,
+        'Groq',
+      );
 
       if (!params.validate || params.validate(groqRes.data)) {
         if (!params.groqExecutor) {
@@ -94,7 +102,7 @@ export async function routeStructuredTextJson<T>(
           fallbackUsed: false,
         };
       }
-      fallbackReason = 'Validation JSON Groq incomplète — bascule vers Gemini.';
+      fallbackReason = 'Validation JSON Groq incomplète — bascule vers le secours.';
     } catch (err) {
       fallbackReason = sanitizeGroqError(err instanceof Error ? err.message : String(err));
       if (!params.groqExecutor) {
@@ -107,45 +115,69 @@ export async function routeStructuredTextJson<T>(
           error: fallbackReason,
         });
       }
-      console.warn(`[TextRouter] Groq (${params.task}) fallback -> Gemini: ${fallbackReason}`);
+      console.warn(`[TextRouter] Groq (${params.task}) bascule secours: ${fallbackReason}`);
     }
   } else if (isGroqConfigured() && isGroqInCooldown()) {
-    fallbackReason = 'Groq temporairement en pause quota — bascule automatique vers Gemini.';
+    fallbackReason = 'Groq temporairement en pause quota — bascule automatique vers le secours.';
   }
 
-  // Fallback to Gemini (or primary if Groq is not configured)
-  const started = Date.now();
-  try {
-    const data = await params.geminiFallback();
-    const latencyMs = Date.now() - started;
-    if (!params.groqExecutor) {
-      recordProviderUsage({
+  // Secours Gemini seulement si une clé est réellement configurée :
+  // sans clé, on ne tente aucun appel voué à échouer, on va au local.
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  if (hasGemini && params.geminiFallback) {
+    const started = Date.now();
+    try {
+      const data = await withTimeout(params.geminiFallback(), 35_000, 'Gemini');
+      const latencyMs = Date.now() - started;
+      if (!params.groqExecutor) {
+        recordProviderUsage({
+          provider: 'gemini',
+          category: 'text',
+          model: 'gemini-4-hydrogen',
+          latencyMs,
+          success: true,
+        });
+      }
+      return {
+        data,
         provider: 'gemini',
-        category: 'text',
         model: 'gemini-4-hydrogen',
         latencyMs,
-        success: true,
-      });
+        fallbackUsed: Boolean(fallbackReason),
+        fallbackReason,
+      };
+    } catch (err) {
+      if (!params.groqExecutor) {
+        recordProviderUsage({
+          provider: 'gemini',
+          category: 'text',
+          model: 'gemini-4-hydrogen',
+          latencyMs: Date.now() - started,
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (!params.localFallback) throw err;
+      fallbackReason = fallbackReason || 'Gemini indisponible — mode local.';
     }
+  }
+
+  // Dernier filet, 100 % local et déterministe : zéro clé, zéro réseau.
+  if (params.localFallback) {
+    const started = Date.now();
+    const data = await params.localFallback();
     return {
       data,
-      provider: 'gemini',
-      model: 'gemini-4-hydrogen',
-      latencyMs,
-      fallbackUsed: Boolean(fallbackReason),
-      fallbackReason,
+      provider: 'local',
+      model: 'reelstick-local',
+      latencyMs: Date.now() - started,
+      fallbackUsed: true,
+      fallbackReason: fallbackReason || 'Aucune clé texte configurée — mode local.',
     };
-  } catch (err) {
-    if (!params.groqExecutor) {
-      recordProviderUsage({
-        provider: 'gemini',
-        category: 'text',
-        model: 'gemini-4-hydrogen',
-        latencyMs: Date.now() - started,
-        success: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    throw err;
   }
+
+  throw new Error(
+    'Aucun moteur de texte disponible. Ajoute GROQ_API_KEY dans le fichier .env, ' +
+      'ou relance en mode local, puis réessaie.',
+  );
 }

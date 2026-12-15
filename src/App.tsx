@@ -22,6 +22,8 @@ import {
 } from './data/projectLibrary';
 import { analyzeWavAudio, StudioAudioEngine } from './engine/audioEngine';
 import { exportVideoFile } from './engine/exporter';
+// Parallélisation bornée partagée avec le serveur, sans dépendance Node.
+import { mapWithConcurrency } from './engine/performance';
 import {
   autoSliceScenesByMinute,
   buildSegmentProject,
@@ -646,7 +648,7 @@ export default function App() {
   };
 
   /**
-   * Generates custom thematic 2.5D AI SVG backdrops (free-tier Gemini) in parallel batches of 3,
+   * Décors thématiques SVG en parallèle par lots de 3 (Gemini si clé, sinon procédural local),
    * or attaches proxied Openverse Photo-Toon URLs for every scene.
    */
   const generateBackdropsForProject = async (
@@ -724,8 +726,9 @@ export default function App() {
   };
 
   /**
-   * Synthesize Gemini TTS audio for a specific language (FR or EN), analyze exact PCM speech
-   * bounds & 20Hz lip-sync envelope, and store inside BOTH active scene fields & localized[lang].
+   * Synthèse vocale FR ou EN en parallèle borné, quel que soit le moteur
+   * côté serveur (ElevenLabs, Cloudflare, voix locale ou Gemini).
+   * Les narrations identiques ne sont synthétisées qu'une seule fois.
    */
   const synthesizeLanguageVoiceover = async (
     targetProject: VideoProject,
@@ -735,101 +738,87 @@ export default function App() {
   ): Promise<VideoProject> => {
     const updatedScenes: VideoScene[] = [...targetProject.scenes];
     let completed = 0;
-    let synthesizedCount = 0;
+    // Cache par texte : même narration, un seul appel, audio réutilisé.
+    const audioCache = new Map<string, Promise<string>>();
 
-    for (let idx = 0; idx < updatedScenes.length; idx++) {
-      const sc = updatedScenes[idx];
+    const fetchAudio = (textToSpeak: string, sceneIndex: number): Promise<string> => {
+      const key = `${targetLang}|${selectedVoice}|${textToSpeak}`;
+      const existing = audioCache.get(key);
+      if (existing) return existing;
+      const promise = (async () => {
+        let lastErrMsg = '';
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const resp = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: textToSpeak,
+              voice: selectedVoice,
+              language: targetLang,
+            }),
+          });
+          const json = await resp.json().catch(() => ({}));
+          if (resp.ok && json.audioBase64) return json.audioBase64 as string;
+          lastErrMsg = json.error || `Échec voix off (${targetLang.toUpperCase()}) plan ${sceneIndex + 1}.`;
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 800));
+        }
+        throw new Error(lastErrMsg);
+      })();
+      audioCache.set(key, promise);
+      return promise;
+    };
+
+    await mapWithConcurrency(updatedScenes, 4, async (sc, idx) => {
       const prevLoc = sc.localized?.[targetLang];
       const alreadyHasAudio = Boolean(
         prevLoc?.audioBase64 ||
           prevLoc?.audioUrl ||
           (applyToActiveFields && (sc.audioBase64 || sc.audioUrl)),
       );
-      if (alreadyHasAudio) {
-        completed += 1;
-        setProgressMessage(
-          `Voix off ${targetLang.toUpperCase()} : ${completed} / ${updatedScenes.length} plans`,
-        );
-        continue;
+      if (!alreadyHasAudio) {
+        const textToSpeak = prevLoc?.narration || sc.narration;
+        const audioBase64 = await fetchAudio(textToSpeak, idx);
+        const analysis = await analyzeWavAudio(audioBase64);
+        const updatedLoc: LocalizedSceneContent = {
+          beatLabel: prevLoc?.beatLabel || sc.beatLabel,
+          narration: textToSpeak,
+          propPrimaryText: prevLoc?.propPrimaryText ?? sc.prop.primaryText,
+          propSecondaryText: prevLoc?.propSecondaryText ?? sc.prop.secondaryText,
+          audioBase64,
+          audioDurationSec: analysis.durationSec,
+          speechStartSec: analysis.speechStartSec,
+          speechEndSec: analysis.speechEndSec,
+          speechEnvelope: analysis.speechEnvelope,
+        };
+        const mergedScene: VideoScene = {
+          ...sc,
+          ...(applyToActiveFields
+            ? {
+                audioBase64,
+                audioDurationSec: analysis.durationSec,
+                durationSec: analysis.durationSec,
+                speechStartSec: analysis.speechStartSec,
+                speechEndSec: analysis.speechEndSec,
+                speechEnvelope: analysis.speechEnvelope,
+              }
+            : {}),
+          localized: {
+            ...(sc.localized || {}),
+            [targetLang]: updatedLoc,
+          },
+        };
+        updatedScenes[idx] = mergedScene;
+        setProject((prev) => ({
+          ...prev,
+          voice: selectedVoice,
+          scenes: prev.scenes.map((item) => (item.id === sc.id ? mergedScene : item)),
+        }));
       }
-
-      if (synthesizedCount > 0) {
-        // Smooth sequential pacing prevents hitting Gemini TTS per-minute bursts mid-video
-        await new Promise((r) => setTimeout(r, 900));
-      }
-
-      const textToSpeak = prevLoc?.narration || sc.narration;
-      let data: { audioBase64?: string; error?: string } | null = null;
-      let lastErrMsg = '';
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const resp = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: textToSpeak,
-            voice: selectedVoice,
-            language: targetLang,
-          }),
-        });
-        const json = await resp.json().catch(() => ({}));
-        if (resp.ok && json.audioBase64) {
-          data = json;
-          break;
-        }
-        lastErrMsg = json.error || `Échec voix off (${targetLang.toUpperCase()}) plan ${idx + 1}.`;
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 2000));
-        }
-      }
-
-      if (!data?.audioBase64) {
-        throw new Error(lastErrMsg || `Échec voix off (${targetLang.toUpperCase()}) plan ${idx + 1}.`);
-      }
-
-      const analysis = await analyzeWavAudio(data.audioBase64);
-      const updatedLoc: LocalizedSceneContent = {
-        beatLabel: prevLoc?.beatLabel || sc.beatLabel,
-        narration: textToSpeak,
-        propPrimaryText: prevLoc?.propPrimaryText ?? sc.prop.primaryText,
-        propSecondaryText: prevLoc?.propSecondaryText ?? sc.prop.secondaryText,
-        audioBase64: data.audioBase64,
-        audioDurationSec: analysis.durationSec,
-        speechStartSec: analysis.speechStartSec,
-        speechEndSec: analysis.speechEndSec,
-        speechEnvelope: analysis.speechEnvelope,
-      };
-
-      const mergedScene: VideoScene = {
-        ...sc,
-        ...(applyToActiveFields
-          ? {
-              audioBase64: data.audioBase64,
-              audioDurationSec: analysis.durationSec,
-              durationSec: analysis.durationSec,
-              speechStartSec: analysis.speechStartSec,
-              speechEndSec: analysis.speechEndSec,
-              speechEnvelope: analysis.speechEnvelope,
-            }
-          : {}),
-        localized: {
-          ...(sc.localized || {}),
-          [targetLang]: updatedLoc,
-        },
-      };
-
-      updatedScenes[idx] = mergedScene;
       completed += 1;
-      synthesizedCount += 1;
       setProgressMessage(
         `Voix off ${targetLang.toUpperCase()} : ${completed} / ${updatedScenes.length} plans`,
       );
-
-      setProject((prev) => ({
-        ...prev,
-        voice: selectedVoice,
-        scenes: prev.scenes.map((item) => (item.id === sc.id ? mergedScene : item)),
-      }));
-    }
+    });
 
     const finalScenes =
       applyToActiveFields && targetProject.format === 'series'
