@@ -82,7 +82,7 @@ const VISUAL_STYLES: Array<{
   {
     id: 'stickman_2_5d',
     title: 'Stickman 2.5D',
-    subtitle: 'Mode classique StickReel rapide avec personnages articulés et décors BD.',
+    subtitle: 'Mode classique ReelStick rapide avec personnages articulés et décors BD.',
     icon: PenTool,
   },
 ];
@@ -182,7 +182,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
         </button>
       </div>
 
-      {/* Main Clean Revolut Card */}
+      {/* Carte principale du parcours Créer. */}
       <div className="rs-card bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] p-4 sm:p-8 space-y-7">
         {/* 1. Synopsis Input */}
         <div>

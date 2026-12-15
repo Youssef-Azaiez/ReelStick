@@ -201,7 +201,7 @@ export default function App() {
   const [activeJob, setActiveJob] = useState<GenerationJob | null>(null);
   const [activeSection, setActiveSection] = useState<ActiveSection>('create');
 
-  // Revolut-style Light / Dark Theme (persisted cleanly)
+  // Thème clair ou sombre, sombre par défaut, choix enregistré localement.
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       const saved = localStorage.getItem('reelstick_theme');
@@ -231,7 +231,7 @@ export default function App() {
   const [storyInput, setStoryInput] = useState<string>(DEFAULT_CREATE_SETTINGS.prompt);
   const [language, setLanguage] = useState<VideoLanguage>(() => loadInitialProject().language);
   const [format, setFormat] = useState<VideoFormat>(() => loadInitialProject().format);
-  // Durée courte par défaut : 30 secondes, pas la durée du projet de démonstration.
+  // Format par défaut : TikTok 61-75 s, centre 68 s, pour dépasser la minute.
   const [targetMinutes, setTargetMinutes] = useState<number>(DEFAULT_CREATE_SETTINGS.targetMinutes);
   const [voice, setVoice] = useState<VoiceName>(() => loadInitialProject().voice);
   const [musicStyle, setMusicStyle] = useState<MusicStyle>(() => loadInitialProject().musicStyle);
@@ -1671,13 +1671,6 @@ export default function App() {
     setNoticeMessage(
       `Accroche « ${hook.angle} » appliquée au Plan 01 (FR + EN). Cliquez sur « Regénérer voix » pour synchroniser l’audio.`,
     );
-  };
-
-  const handleSaveCurrentProject = () => {
-    const snapped = snapshotActiveLanguage(project);
-    const updatedList = upsertSavedProject(snapped);
-    setSavedProjects(updatedList);
-    setNoticeMessage(`Projet « ${project.title} » sauvegardé dans Mes projets.`);
   };
 
   const handleOpenSavedProject = (saved: VideoProject) => {

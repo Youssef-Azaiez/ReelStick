@@ -463,7 +463,7 @@ async function testRealStoryEngine() {
 }
 
 async function testGroqTextRouterAndGuardrails() {
-  console.log('\n[TEST 4] Groq priority text routing, Gemini fallback & text-only guardrails...');
+  console.log('\n[TEST 5] Groq priority text routing, Gemini fallback & text-only guardrails...');
 
   // 1. Strict text-only scope: images, video, multimodal QA, and audio MUST NEVER be routed to Groq
   assert.equal(isTaskEligibleForGroq('story_analysis'), true);
@@ -541,7 +541,7 @@ async function testGroqTextRouterAndGuardrails() {
 }
 
 async function testCloudflareRegistryAndUsageTracker() {
-  console.log('\n[TEST 5] Cloudflare image registry & transparent UsageTracker (unit)...');
+  console.log('\n[TEST 6] Cloudflare image registry & transparent UsageTracker (unit)...');
 
   assert.ok(imageProviders.cloudflare_flux, 'Cloudflare FLUX image provider must be registered');
   assert.ok(imageProviders.gemini_image, 'Gemini image fallback provider must be registered');

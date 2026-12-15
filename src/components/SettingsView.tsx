@@ -177,7 +177,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="max-w-3xl mx-auto py-4 sm:py-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Paramètres
+          Réglages
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
           Apparence, préférences de création par défaut et disponibilité réelle des moteurs IA côté serveur.
