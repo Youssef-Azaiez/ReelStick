@@ -94,9 +94,11 @@ export function getActiveVoiceProvider(preferredId?: string): VoiceGenerationPro
 
 /**
  * Chaîne vocale par langue, Gemini optionnel :
- * - FR : ElevenLabs -> voix locale -> Gemini si clé présente.
- * - EN : Cloudflare Aura-2 -> ElevenLabs -> voix locale -> Gemini si clé.
- * Sans Gemini, la chaîne reste complète dès qu'un autre moteur existe.
+ * - ElevenLabs premier choix FR et EN quand ELEVENLABS_API_KEY est présente.
+ * - Secours automatique : voix locale Piper/espeak, Cloudflare Aura-2 en EN,
+ *   puis Gemini seulement si sa clé est présente.
+ * Une clé absente, invalide ou en erreur bascule donc sans blocage et
+ * sans jamais produire une vidéo muette en silence.
  */
 export function getVoiceProviderChain(language: 'fr' | 'en' = 'fr'): VoiceGenerationProvider[] {
   const ordered: VoiceGenerationProvider[] = [];
@@ -105,13 +107,13 @@ export function getVoiceProviderChain(language: 'fr' | 'en' = 'fr'): VoiceGenera
       ordered.push(provider);
     }
   };
-  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-  if (hasGemini && !isGeminiTtsInCooldown()) push(voiceProviders.gemini_tts);
-  if (language === 'en') push(voiceProviders.cloudflare_aura_en);
+  // ElevenLabs d'abord, dans les deux langues, dès que la clé est détectée.
   push(voiceProviders.elevenlabs_tts);
   // La voix locale n'entre que si un moteur réel est détecté pour la langue.
   if (detectLocalTts(language)) push(voiceProviders.local_tts);
-  if (hasGemini && isGeminiTtsInCooldown()) push(voiceProviders.gemini_tts);
+  if (language === 'en') push(voiceProviders.cloudflare_aura_en);
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  if (hasGemini) push(voiceProviders.gemini_tts);
   return ordered;
 }
 
@@ -152,7 +154,8 @@ export function buildGenerationEstimate(params: {
   languages: ('fr' | 'en')[];
 }): CostEstimateSummary {
   const mins = Math.max(0.5, Math.min(20, Number(params.targetMinutes) || 1));
-  const estimatedScenes = Math.max(6, Math.round(mins * 12));
+  // Scènes calibrées sur le rythme de rétention, environ une par 4,85 s.
+  const estimatedScenes = Math.max(6, Math.round((mins * 60) / 4.85));
   const isStickman = params.visualStyle === 'stickman_2_5d';
   const aiImageCalls = isStickman ? 0 : estimatedScenes + 2; // scenes + up to 2 character refs
   const aiVideoClips = isStickman
@@ -316,7 +319,7 @@ export function getProviderStatuses(): ProviderStatusSummary[] {
       model: 'eleven_multilingual_v2',
       configured: voiceProviders.elevenlabs_tts.isConfigured(),
       requiresPaidBilling: true,
-      notes: 'Optionnel via ELEVENLABS_API_KEY.',
+      notes: 'Premier choix de voix FR et EN quand ELEVENLABS_API_KEY est présente dans .env ; bascule automatique vers Piper local ou Cloudflare EN si elle échoue.',
     },
     {
       id: 'gemini_transcribe',

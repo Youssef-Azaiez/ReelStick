@@ -110,6 +110,11 @@ export interface StructuredScene {
   soundEffects: string[];
   subtitleTextFr: string;
   subtitleTextEn: string;
+  // Accroche courte affichée en très gros sur la première seconde.
+  hookTextFr?: string;
+  hookTextEn?: string;
+  // Rôle de rétention de la scène : accroche, révélation, chute, boucle...
+  retentionRole?: string;
   /** Generated real image asset reference (never SVG when non-stickman) */
   imageAssetId?: string;
   imageUrl?: string;

@@ -8,6 +8,8 @@ import {
   buildLocalPublicationPack,
   buildLocalStoryboard,
 } from './localMode';
+// Calibrage rétention : budget de mots selon le débit du moteur vocal.
+import { planRetention } from './retention';
 import { PublicationPack } from '../types/media';
 import {
   CharacterProfile,
@@ -327,15 +329,19 @@ export async function buildStructuredStoryboard(params: {
   bible: StoryBible;
   targetMinutes: number;
   isSeries: boolean;
+  // Débits du moteur vocal qui lira le script, pour viser la durée annoncée.
+  rateFr?: number;
+  rateEn?: number;
 }): Promise<{
   titleFr: string;
   titleEn: string;
   musicStyle: 'adventure' | 'quirky_tension' | 'pirate_march' | 'dramatic_pulse';
   scenes: StructuredScene[];
 }> {
-  const { synopsis, analysis, bible, targetMinutes, isSeries } = params;
+  const { synopsis, analysis, bible, targetMinutes, isSeries, rateFr, rateEn } = params;
   const clampedMinutes = Math.max(0.5, Math.min(20, Number(targetMinutes) || 1));
-  const totalChapters = Math.max(1, Math.ceil(clampedMinutes));
+  // Le format rétention 61-75 s est un seul chapitre complet, pas une série.
+  const totalChapters = clampedMinutes <= 1.25 ? 1 : Math.ceil(clampedMinutes);
   const styleDirective = getVisualStyleDirective(bible.visualStyle);
 
   // Batch up to 2 chapters per LLM call so 5-min / 10-min scripts stay crisp and never truncate
@@ -361,7 +367,8 @@ export async function buildStructuredStoryboard(params: {
 
   for (let bIdx = 0; bIdx < chapterBatches.length; bIdx++) {
     const batch = chapterBatches[bIdx];
-    const approxScenes = Math.max(6, Math.round(batch.targetSec / 5.2));
+    const retentionPlan = planRetention({ targetSec: batch.targetSec, rateFr, rateEn });
+    const approxScenes = retentionPlan.sceneCount;
     const priorSummary =
       allScenes.length > 0
         ? `PREVIOUSLY COVERED (do NOT repeat these events, continue seamlessly from here):\n${allScenes
@@ -392,8 +399,16 @@ BATCH SCOPE:
 - Format: ${isSeries && totalChapters > 1 ? 'Multi-part series (each ~60s chapter ends on a natural narrative transition/tension point)' : 'Continuous narrative story (NO forced "Follow for part 2" hooks inside narration)'}.
 - ${priorSummary}
 
+RETENTION STRUCTURE (mandatory):
+- Scene 1 opens with a 6-9 word hook in each language ("hookTextFr"/"hookTextEn"), strange and concrete, no greeting, no introduction. The first image must look surreal and intriguing.
+- Scene 2 asks an open question that only the ending answers.
+- A new revelation lands every 7-10 seconds (about every 2 scenes), then escalation, a false calm, climax and payoff.
+- The final scene repeats the exact hook words, then closes the loop ("Now you know why" / "Maintenant, tu sais pourquoi").
+- Word budget calibrated to the voice engine: about ${retentionPlan.wordsFr} French words and ${retentionPlan.wordsEn} English words in total for this batch, about ${retentionPlan.wordsPerSceneFr} FR words and ${retentionPlan.wordsPerSceneEn} EN words per scene, so the final MP4 lands in the announced duration range.
+- Tag each scene with "retentionRole": hook, question, setup, reveal, obstacle, choice, escalation, false_calm, climax, payoff or loop.
+
 STRICT RULES:
-1. NARRATION QUALITY: Write natural, vivid, spoken French ("narrationFr") AND idiomatic, natural spoken English ("narrationEn") — NOT literal word-for-word translation. ~12 to 20 words per scene so spoken pacing fits ~4.5–6.0 seconds naturally.
+1. NARRATION QUALITY: Write natural, vivid, spoken French ("narrationFr") AND idiomatic, natural spoken English ("narrationEn") — NOT literal word-for-word translation. respect the per-scene word budget above so spoken pacing fits the announced duration range.
 2. EXACT VISUAL CORRESPONDENCE: Every scene's "imagePrompt" MUST be a rich, self-contained English film-still prompt (400–900 characters, NO truncation!) describing the EXACT action happening in that scene's narration, explicitly repeating the exact face/hair/wardrobe/colors from the Visual Bible for every present character and the exact architecture/lighting of its "locationId", framed for vertical 9:16 TikTok composition, with ZERO text or watermarks in the image!
 3. REQUIRED & FORBIDDEN ELEMENTS: List 3–5 concrete "requiredElements" that MUST appear in the frame (used by our multimodal QA judge!) and 2–4 "forbiddenElements" (e.g., "text overlay", "wrong era objects", "different outfit").
 4. ANIMATION PROMPT: Write a concrete English "animationPrompt" describing realistic camera & subject motion continuing the still frame (e.g., "Slow cinematic dolly-in toward the woman's face as dust motes drift through shafts of underground golden light and her coat shifts gently in the draft").
@@ -405,7 +420,7 @@ STRICT RULES:
       groqMaxTokens: 3800,
       groqTemperature: 0.35,
       groqSystemPrompt:
-        'You are a film storyboard director. Return ONLY a single valid JSON object with keys: titleFr (string), titleEn (string), musicStyle ("adventure"|"quirky_tension"|"pirate_march"|"dramatic_pulse"), scenes (non-empty array of objects each with: chapterNumber, durationSec, narrationFr, narrationEn, visualDescription, requiredElements: string[], forbiddenElements: string[], characters: string[], locationId, objects: string[], mood, cameraShot, cameraMovement, lighting, imagePrompt, animationPrompt, transition, soundEffects: string[], subtitleTextFr, subtitleTextEn).',
+        'You are a film storyboard director. Return ONLY a single valid JSON object with keys: titleFr (string), titleEn (string), musicStyle ("adventure"|"quirky_tension"|"pirate_march"|"dramatic_pulse"), scenes (non-empty array of objects each with: chapterNumber, durationSec, narrationFr, narrationEn, visualDescription, requiredElements: string[], forbiddenElements: string[], characters: string[], locationId, objects: string[], mood, cameraShot, cameraMovement, lighting, imagePrompt, animationPrompt, transition, soundEffects: string[], subtitleTextFr, subtitleTextEn, hookTextFr, hookTextEn, retentionRole).',
       groqUserPrompt: storyboardPrompt,
       validate: (c): c is Record<string, unknown> => {
         if (!c || typeof c !== 'object') return false;
@@ -500,6 +515,8 @@ STRICT RULES:
           synopsis,
           targetMinutes: clampedMinutes,
           visualStyle: bible.visualStyle,
+          rateFr,
+          rateEn,
         });
         const batchScenes = local.scenes.filter(
           (scene) =>
@@ -565,6 +582,10 @@ STRICT RULES:
         soundEffects: Array.isArray(raw.soundEffects) ? raw.soundEffects.map(String) : ['whoosh'],
         subtitleTextFr: String(raw.subtitleTextFr || narFr),
         subtitleTextEn: String(raw.subtitleTextEn || narEn),
+        // Accroche première seconde et rôle de rétention, si fournis.
+        hookTextFr: raw.hookTextFr ? String(raw.hookTextFr) : undefined,
+        hookTextEn: raw.hookTextEn ? String(raw.hookTextEn) : undefined,
+        retentionRole: raw.retentionRole ? String(raw.retentionRole) : undefined,
       };
 
       runningTime += scene.durationSec;

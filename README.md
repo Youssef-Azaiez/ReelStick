@@ -57,9 +57,14 @@ Pour la documentation technique complète de l'architecture V2, consultez [`docs
 ## Parcours simple : prompt -> vidéo
 
 1. Écris ton prompt sur l'écran **Créer**.
-2. Choisis **Français**, **English**, ou les deux (script, voix et sous-titres suivent la langue).
-3. Appuie sur **Générer ma vidéo** : la durée de chaque scène est pilotée par la narration réelle, plus une courte respiration, pour que la voix suive l'image sans décalage cumulatif.
-4. Télécharge le MP4 vertical 1080x1920 vérifié automatiquement (résolution, cadence, durée, piste audio).
+2. Choisis le format : **TikTok 61-75 s** par défaut (plus d'une minute, format principal monétisable) ou **Court 35-50 s** pour Shorts et Reels. Même histoire, deux durées, visuels et voix déjà produits réutilisés.
+3. Choisis **Français**, **English**, ou les deux (script, voix et sous-titres suivent la langue).
+4. Appuie sur **Générer ma vidéo** : accroche de 6 à 9 mots en très gros dès la première seconde, question ouverte, révélations toutes les 7 à 10 secondes, chute, puis boucle sur l'accroche. La durée de chaque scène est pilotée par la narration réelle, et le script est calibré sur le débit du moteur vocal pour atterrir dans la fourchette annoncée.
+5. Télécharge le MP4 vertical 1080x1920 vérifié automatiquement (résolution, cadence, durée, piste audio).
+
+## Voix ElevenLabs (optionnel, recommandé pour la qualité)
+
+Sans clé, la voix locale Piper gratuite suffit. Pour une voix plus humaine : crée ta clé sur ElevenLabs, copie `.env.example` vers `.env`, mets **toi-même** ta clé à la ligne `ELEVENLABS_API_KEY` dans `.env` — jamais dans le chat — puis relance l'app et génère. ElevenLabs devient alors le premier choix de voix en français et en anglais ; si la clé est absente, invalide ou en erreur, ReelStick bascule automatiquement sur Piper local (et Cloudflare en anglais) sans blocage. Voix par langue optionnelles : `ELEVENLABS_VOICE_ID_FR` et `ELEVENLABS_VOICE_ID_EN`. L'écran **Réglages** affiche « clé détectée / non détectée », sans jamais montrer la clé.
 
 Les options style, qualité, voix et musique sont repliées dans **Options** ; la navigation tient en 3 entrées : Créer, Mes vidéos, Réglages.
 
@@ -81,6 +86,6 @@ python3 -m venv ~/reelstick-tts-env
 cd ~/reelstick-tts-env && ./bin/python -m piper.download_voices fr_FR-siwis-medium en_US-lessac-medium
 ```
 
-Puis dans `.env` : `LOCAL_TTS_PIPER_BIN` vers `~/reelstick-tts-env/bin/piper`, `LOCAL_TTS_MODEL_FR` et `LOCAL_TTS_MODEL_EN` vers les fichiers `.onnx` téléchargés. Preuve complète FR + EN sans aucune clé : `bun run proof:sans-gemini` (MP4 et rapport dans `demo-sans-gemini/fr/` et `demo-sans-gemini/en/`).
+Puis dans `.env` : `LOCAL_TTS_PIPER_BIN` vers `~/reelstick-tts-env/bin/piper`, `LOCAL_TTS_MODEL_FR` et `LOCAL_TTS_MODEL_EN` vers les fichiers `.onnx` téléchargés. Preuve complète FR + EN sans aucune clé : `bun run proof:sans-gemini`. Preuve du lot rétention (FR 61-75 s, EN 61-75 s, FR court 35-50 s, voix Piper réelle, durées mesurées au ffprobe) : `bun run proof:retention` (MP4, frames et rapport dans `demo-retention/`).
 
 Pour une vraie génération sans Gemini : copie `.env.example` vers `.env`, renseigne Groq et Cloudflare (et ElevenLabs ou une voix locale pour le français), puis lance `bun run dev`. Le pipeline parallélise images, voix, sous-titres et exports FR/EN avec des concurrences bornées (`REELSTICK_*_CONCURRENCY`), déduplique les visuels et narrations identiques, et bascule vite vers les secours en cas de fournisseur lent.

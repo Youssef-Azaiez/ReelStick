@@ -476,34 +476,56 @@ export class ElevenLabsVoiceProvider implements VoiceGenerationProvider {
   readonly id = 'elevenlabs_tts';
   readonly name = 'ElevenLabs TTS';
 
+  // Configuré seulement si Djo a mis sa clé côté serveur, jamais affichée.
   isConfigured(): boolean {
-    return Boolean(process.env.ELEVENLABS_API_KEY);
+    return Boolean(process.env.ELEVENLABS_API_KEY?.trim());
   }
 
+  // Synthétise une narration d'histoire : voix par langue configurable,
+  // stabilité moyenne et expressivité présente sans caricature.
   async synthesize(req: VoiceGenerationRequest): Promise<VoiceGenerationResult> {
-    const apiKey = process.env.ELEVENLABS_API_KEY;
+    const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
     if (!apiKey) {
       throw new Error('ELEVENLABS_API_KEY non configurée sur le serveur.');
     }
-    const voiceId = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
-    // Attente bornée : un fournisseur lent ne doit pas bloquer la génération.
+    // Voix par langue d'abord, voix commune ensuite, défaut multilingue enfin.
+    const voiceId =
+      (req.language === 'fr'
+        ? process.env.ELEVENLABS_VOICE_ID_FR
+        : process.env.ELEVENLABS_VOICE_ID_EN) ||
+      process.env.ELEVENLABS_VOICE_ID ||
+      '21m00Tcm4TlvDq8ikWAM';
+    const modelId = process.env.ELEVENLABS_MODEL_ID || 'eleven_multilingual_v2';
+    // Attente bornée : un fournisseur lent laisse vite la place au secours.
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 30_000);
     try {
-      const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
-        method: 'POST',
-        headers: {
-          'xi-api-key': apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
+      const resp = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: req.text.trim().slice(0, 750),
+            model_id: modelId,
+            // Réglages de narration d'histoires : débit vivant, voix stable,
+            // expressivité présente mais jamais caricaturale.
+            voice_settings: {
+              stability: 0.45,
+              similarity_boost: 0.75,
+              style: 0.35,
+              use_speaker_boost: true,
+            },
+          }),
+          signal: ctrl.signal,
         },
-        body: JSON.stringify({
-          text: req.text.trim().slice(0, 750),
-          model_id: 'eleven_multilingual_v2',
-        }),
-        signal: ctrl.signal,
-      });
+      );
       if (!resp.ok) {
+        // Statut seul dans l'erreur : aucune clé, aucun détail sensible.
         throw new Error(`Erreur ElevenLabs (${resp.status}).`);
       }
       // Conversion en WAV : la durée réelle pilote la scène et les sous-titres.
@@ -512,7 +534,7 @@ export class ElevenLabsVoiceProvider implements VoiceGenerationProvider {
         buffer: wav,
         mimeType: 'audio/wav',
         provider: this.id,
-        model: 'eleven_multilingual_v2',
+        model: modelId,
       };
     } finally {
       clearTimeout(timer);
