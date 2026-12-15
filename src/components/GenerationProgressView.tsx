@@ -334,13 +334,13 @@ export const GenerationProgressView: React.FC<GenerationProgressViewProps> = ({
                       ? 'Production annulée'
                       : currentStepObj?.detail || 'Production automatique de votre vidéo...'}
               </span>
-              <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+              <span className="font-mono tabular-nums text-2xl font-extrabold text-slate-900 dark:text-white">
                 {job.progress}%
               </span>
             </div>
             <div className="h-2.5 w-full bg-slate-100 dark:bg-white/10 rounded-full overflow-hidden">
               <div
-                className={`h-full transition-all duration-300 ${
+                className={`rs-progress-fill h-full ${
                   job.status === 'failed'
                     ? 'bg-amber-500'
                     : job.status === 'completed'

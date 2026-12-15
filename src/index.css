@@ -69,3 +69,116 @@ html.dark {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.45);
 }
+
+/* Entrée d'écran douce : chaque section arrive en fondu léger, sans saut. */
+@keyframes rs-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Classe d'entrée appliquée au contenu principal à chaque changement d'écran. */
+.rs-view {
+  animation: rs-view-in 0.28s ease-out both;
+}
+
+/* Retour tactile immédiat : le bouton s'enfonce très légèrement au toucher. */
+.rs-press {
+  transition:
+    transform 0.15s ease,
+    background-color 0.2s ease,
+    color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    opacity 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Enfoncement seulement quand le bouton est actif, jamais quand il est désactivé. */
+.rs-press:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Bouton principal en dégradé chaud, signature visuelle de l'action Générer. */
+.rs-cta {
+  background-image: linear-gradient(135deg, #ff6a3d 0%, #ff4d3d 45%, #e8326e 100%);
+  box-shadow: 0 10px 28px -10px rgba(255, 77, 61, 0.55);
+}
+
+/* Survol du bouton principal : le dégradé s'éclaircit sans changer de taille. */
+.rs-cta:not(:disabled):hover {
+  filter: brightness(1.07);
+}
+
+/* Carte principale : ombre douce et bordure nette, lisible en sombre comme en clair. */
+.rs-card {
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 18px 44px -24px rgba(15, 23, 42, 0.28);
+}
+
+/* Barre de progression : remplissage fluide et reflet qui avance pendant le travail. */
+.rs-progress-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 0.45s ease;
+  border-radius: 999px;
+}
+
+/* Reflet animé de la progression, coupé net quand l'utilisateur réduit les animations. */
+.rs-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.35) 50%,
+    transparent 80%
+  );
+  animation: rs-shimmer 1.6s ease-in-out infinite;
+}
+
+/* Déplacement du reflet de progression de gauche à droite. */
+@keyframes rs-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Anneau de focus visible au clavier sur tous les éléments interactifs. */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Sélection de texte aux couleurs de l'app, détail de finition. */
+::selection {
+  background: rgba(255, 77, 61, 0.28);
+}
+
+/* Respect du réglage système : animations coupées si l'utilisateur les réduit. */
+@media (prefers-reduced-motion: reduce) {
+  .rs-view,
+  .rs-progress-fill::after {
+    animation: none;
+  }
+
+  .rs-press,
+  .rs-progress-fill {
+    transition: none;
+  }
+
+  .rs-press:not(:disabled):active {
+    transform: none;
+  }
+}

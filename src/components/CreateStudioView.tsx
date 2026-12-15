@@ -183,7 +183,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
       </div>
 
       {/* Main Clean Revolut Card */}
-      <div className="bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] shadow-sm p-4 sm:p-8 space-y-7">
+      <div className="rs-card bg-white dark:bg-[#131722] border border-slate-200/90 dark:border-white/8 rounded-[28px] p-4 sm:p-8 space-y-7">
         {/* 1. Synopsis Input */}
         <div>
           <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -247,7 +247,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
                     onChangeTargetMinutes(format.targetMinutes);
                   }}
                   aria-pressed={active}
-                  className={`px-4 py-3.5 rounded-2xl border text-left transition-all ${
+                  className={`rs-press min-h-14 px-4 py-3.5 rounded-2xl border text-left hover:-translate-y-0.5 ${
                     customDurationSelected ? 'opacity-55 ' : ''
                   }${
                     active
@@ -608,7 +608,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
             type="button"
             disabled={!canSubmit}
             onClick={onStartVideoGeneration}
-            className="w-full py-4 px-6 rounded-full text-base font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-45 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 shadow-sm"
+            className="rs-press rs-cta w-full min-h-14 py-4 px-6 rounded-full text-base font-bold text-white disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {isStartingJob ? (
               <>

@@ -136,7 +136,7 @@ export const MyVideosView: React.FC<MyVideosViewProps> = ({
             return (
               <div
                 key={project.id}
-                className={`bg-white dark:bg-[#131722] border rounded-2xl overflow-hidden flex flex-col transition-all ${
+                className={`rs-card bg-white dark:bg-[#131722] border rounded-2xl overflow-hidden flex flex-col transition-all duration-200 hover:-translate-y-0.5 ${
                   isActive
                     ? 'border-slate-900 dark:border-white ring-1 ring-slate-900/10 dark:ring-white/15'
                     : 'border-slate-200 dark:border-white/8 hover:border-slate-300 dark:hover:border-white/20'

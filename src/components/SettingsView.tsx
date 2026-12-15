@@ -590,7 +590,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const eleven = providers.find((provider) => provider.id === 'elevenlabs_tts');
         const local = providers.find((provider) => provider.id === 'local_tts');
         return (
-          <div className="bg-white dark:bg-[#131722] border border-slate-200 dark:border-white/8 rounded-2xl p-6 space-y-2">
+          <div className="rs-card bg-white dark:bg-[#131722] border border-slate-200 dark:border-white/8 rounded-2xl p-6 space-y-2">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
               Voix ElevenLabs
             </h2>

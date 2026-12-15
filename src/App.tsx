@@ -2009,7 +2009,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveSection('create')}
               aria-label="Retour à Créer"
-              className="p-1.5 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-white/8 transition-colors"
+              className="rs-press min-h-11 min-w-11 grid place-items-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-white/8"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -2050,9 +2050,9 @@ export default function App() {
                   if (item.id === 'videos') void refreshServerLibrary();
                   setActiveSection(item.id);
                 }}
-                className={`min-h-10 px-2 sm:px-5 py-2 text-[13px] sm:text-sm font-semibold rounded-full transition-colors whitespace-nowrap ${
+                className={`rs-press min-h-11 px-2 sm:px-5 py-2 text-[13px] sm:text-sm font-semibold rounded-full whitespace-nowrap ${
                   active
-                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    ? 'bg-slate-900 text-white shadow-md dark:bg-white dark:text-slate-900'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/6'
                 }`}
               >
@@ -2075,7 +2075,7 @@ export default function App() {
             type="button"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             aria-label="Changer le thème clair ou sombre"
-            className="p-2 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-white/8 hover:bg-slate-200 dark:hover:bg-white/14 rounded-xl transition-colors"
+            className="rs-press min-h-11 min-w-11 grid place-items-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-white/8 hover:bg-slate-200 dark:hover:bg-white/14 rounded-xl"
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -2085,7 +2085,7 @@ export default function App() {
             disabled={isGeneratingVideo}
             aria-label="Exporter"
             title="Exporter"
-            className="inline-flex min-h-10 items-center justify-center gap-2 px-2.5 sm:px-4 py-2 text-xs font-bold text-white bg-[#FF4D3D] hover:bg-[#E53E2F] disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
+            className="rs-press rs-cta inline-flex min-h-11 items-center justify-center gap-2 px-3 sm:px-4 py-2 text-xs font-bold text-white disabled:opacity-50 rounded-xl whitespace-nowrap shrink-0"
           >
             <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             {/* Libellé masqué sur mobile : l'icône suffit et libère la navigation. */}
@@ -2122,7 +2122,8 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6">
+      {/* Clé par section : l'entrée douce rejoue à chaque changement d'écran. */}
+      <main key={activeSection} className="rs-view flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6">
         {activeSection === 'create' ? (
           <CreateStudioView
             synopsis={storyInput}
