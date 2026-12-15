@@ -18,6 +18,26 @@ export const DEFAULT_CREATE_SETTINGS = {
 export const CREATE_PROMPT_PLACEHOLDER =
   'Ex. : un horloger découvre un passage secret sous une gare…';
 
+// Durées libres rangées dans Options : elles ne concurrencent plus les
+// deux cartes format visibles sur l'écran Créer.
+export const CUSTOM_DURATION_PRESETS = [0.5, 1, 2, 3, 5] as const;
+
+// Étiquette unique du bloc de durées libres dans Options.
+export const CUSTOM_DURATION_LABEL = 'Durée personnalisée';
+
+// Le format de rétention actif dépend aussi de la source du choix : une
+// durée libre choisie dans Options désactive les cartes format, même si
+// sa valeur tombe par hasard dans une fourchette de rétention.
+export function getActiveRetentionFormatId(
+  targetMinutes: number,
+  customDurationSelected: boolean,
+): 'tiktok' | 'short' | null {
+  // Une durée personnalisée remplace toujours le format de rétention.
+  if (customDurationSelected) return null;
+  // Sinon, la durée cible détermine la carte format active.
+  return retentionFormatForTargetMinutes(targetMinutes)?.id ?? null;
+}
+
 // Formate une durée en minutes vers un libellé court lisible sur mobile.
 // Les formats de rétention affichent leur fourchette annoncée, pas un
 // chiffre unique que la voix réelle pourrait démentir de quelques secondes.

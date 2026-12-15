@@ -16,9 +16,17 @@ import { FREE_MUSIC_TRACKS } from '../data/musicLibrary';
 import { CostEstimateSummary } from '../types/jobs';
 import { CostMode, VisualStyle } from '../types/story';
 import { VideoLanguage, VoiceName } from '../types/video';
-import { CREATE_PROMPT_PLACEHOLDER, formatGenerationSummary } from './createDefaults';
+// Réglages Créer : placeholder, récapitulatif et durées libres des Options.
+import {
+  CREATE_PROMPT_PLACEHOLDER,
+  CUSTOM_DURATION_LABEL,
+  CUSTOM_DURATION_PRESETS,
+  formatGenerationSummary,
+  formatTargetDuration,
+  getActiveRetentionFormatId,
+} from './createDefaults';
 // Formats de rétention : TikTok 61-75 s par défaut, court 35-50 s en option.
-import { RETENTION_FORMATS, retentionFormatForTargetMinutes } from '../engine/retention';
+import { RETENTION_FORMATS } from '../engine/retention';
 
 interface CreateStudioViewProps {
   synopsis: string;
@@ -46,9 +54,6 @@ interface CreateStudioViewProps {
   onStartVideoGeneration: () => void;
   onOpenStudioEditor: () => void;
 }
-
-// Durées courtes d'abord : le format vertical vit en 30 secondes à 3 minutes.
-const DURATION_PRESETS = [0.5, 1, 2, 3, 5];
 
 const VISUAL_STYLES: Array<{
   id: VisualStyle;
@@ -123,7 +128,8 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
   onOpenStudioEditor,
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [customMinutesMode, setCustomMinutesMode] = useState(false);
+  // Source du choix de durée : format de rétention ou durée libre des Options.
+  const [customDurationSelected, setCustomDurationSelected] = useState(false);
   const [ideaTopic, setIdeaTopic] = useState('');
   const [estimate, setEstimate] = useState<CostEstimateSummary | null>(null);
 
@@ -228,18 +234,22 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             {[RETENTION_FORMATS.tiktok, RETENTION_FORMATS.short].map((format) => {
+              // Une durée libre des Options désactive visiblement les cartes format.
               const active =
-                !customMinutesMode &&
-                retentionFormatForTargetMinutes(targetMinutes)?.id === format.id;
+                getActiveRetentionFormatId(targetMinutes, customDurationSelected) ===
+                format.id;
               return (
                 <button
                   key={format.id}
                   type="button"
                   onClick={() => {
-                    setCustomMinutesMode(false);
+                    setCustomDurationSelected(false);
                     onChangeTargetMinutes(format.targetMinutes);
                   }}
+                  aria-pressed={active}
                   className={`px-4 py-3.5 rounded-2xl border text-left transition-all ${
+                    customDurationSelected ? 'opacity-55 ' : ''
+                  }${
                     active
                       ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
                       : 'bg-white dark:bg-[#0B0D12] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
@@ -255,18 +265,37 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
               );
             })}
           </div>
-          {/* Autres durées : accessibles mais jamais le choix par défaut. */}
+          {/* État visible quand une durée libre des Options remplace le format. */}
+          {customDurationSelected && (
+            <p className="mt-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+              {CUSTOM_DURATION_LABEL} active : {formatTargetDuration(targetMinutes)}.
+              Rechoisis TikTok ou Court pour revenir au format.
+            </p>
+          )}
+        </div>
+
+        {showAdvanced && (
+        <>
+        <div>
+          <span className="block text-sm font-semibold text-slate-900 dark:text-white mb-1">
+            {CUSTOM_DURATION_LABEL}
+          </span>
+          {/* Une durée libre remplace le format, sans état contradictoire. */}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2.5">
+            Remplace le format TikTok ou Court. Rechoisis une carte format pour y revenir.
+          </p>
           <div className="flex flex-wrap items-center gap-2 mt-2.5">
-            {DURATION_PRESETS.map((m) => {
-              const active = !customMinutesMode && targetMinutes === m;
+            {CUSTOM_DURATION_PRESETS.map((m) => {
+              const active = customDurationSelected && targetMinutes === m;
               return (
                 <button
                   key={m}
                   type="button"
                   onClick={() => {
-                    setCustomMinutesMode(false);
+                    setCustomDurationSelected(true);
                     onChangeTargetMinutes(m);
                   }}
+                  aria-pressed={active}
                   className={`px-3 py-1.5 text-[11px] font-semibold rounded-xl border transition-all font-mono tabular-nums ${
                     active
                       ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
@@ -279,18 +308,32 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
             })}
             <button
               type="button"
-              onClick={() => setCustomMinutesMode(true)}
+              onClick={() => {
+                // Valeur libre de départ lisible, annoncée par le récapitulatif.
+                if (!customDurationSelected) onChangeTargetMinutes(2);
+                setCustomDurationSelected(true);
+              }}
+              aria-pressed={
+                customDurationSelected &&
+                !CUSTOM_DURATION_PRESETS.includes(
+                  targetMinutes as (typeof CUSTOM_DURATION_PRESETS)[number],
+                )
+              }
               className={`px-3 py-1.5 text-[11px] font-semibold rounded-xl border transition-all ${
-                customMinutesMode
+                customDurationSelected &&
+                !CUSTOM_DURATION_PRESETS.includes(
+                  targetMinutes as (typeof CUSTOM_DURATION_PRESETS)[number],
+                )
                   ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
                   : 'bg-white dark:bg-[#0B0D12] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
               }`}
             >
               Personnalisée
             </button>
-            {customMinutesMode && (
+            {customDurationSelected && (
               <div className="inline-flex items-center gap-2 ml-1">
                 <input
+                  aria-label="Durée personnalisée en minutes"
                   type="number"
                   min={0.5}
                   max={20}
@@ -307,8 +350,6 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
         </div>
 
-        {showAdvanced && (
-        <>
         {/* 3. Visual Style Selector */}
         <div>
           <span className="block text-sm font-semibold text-slate-900 dark:text-white mb-2.5">
@@ -459,7 +500,7 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           >
             <span className="inline-flex items-center gap-2">
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Options : style, qualité, voix, musique
+              Options : durée personnalisée, style, qualité, voix, musique
             </span>
             {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>

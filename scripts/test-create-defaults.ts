@@ -4,9 +4,12 @@
 import assert from 'node:assert/strict';
 import {
   CREATE_PROMPT_PLACEHOLDER,
+  CUSTOM_DURATION_LABEL,
+  CUSTOM_DURATION_PRESETS,
   DEFAULT_CREATE_SETTINGS,
   formatGenerationSummary,
   formatTargetDuration,
+  getActiveRetentionFormatId,
 } from '../src/components/createDefaults';
 
 let passed = 0;
@@ -73,6 +76,43 @@ check('récapitulatif format court 35-50 s', () => {
 // Les durées personnalisées restent exactes dans le récapitulatif.
 check('durée intermédiaire exacte', () => {
   assert.equal(formatTargetDuration(1.5), '1 min 30 s');
+});
+
+// Les anciennes durées vivent dans Options, sous une étiquette claire.
+check('durées libres rangées dans Options', () => {
+  assert.equal(CUSTOM_DURATION_LABEL, 'Durée personnalisée');
+  assert.deepEqual([...CUSTOM_DURATION_PRESETS], [0.5, 1, 2, 3, 5]);
+});
+
+// Choisir une durée libre désactive les cartes format et le récap suit.
+check('durée personnalisée : formats inactifs, récapitulatif exact', () => {
+  assert.equal(getActiveRetentionFormatId(0.5, true), null);
+  assert.equal(formatGenerationSummary(true, false, 0.5), '1 vidéo · Français · 30 s');
+  assert.equal(getActiveRetentionFormatId(2.5, true), null);
+  assert.equal(
+    formatGenerationSummary(true, false, 2.5),
+    '1 vidéo · Français · 2 min 30 s',
+  );
+});
+
+// Rechoisir une carte format réactive le format et son récapitulatif.
+check('retour au format TikTok puis Court', () => {
+  assert.equal(getActiveRetentionFormatId(68 / 60, false), 'tiktok');
+  assert.equal(
+    formatGenerationSummary(true, false, 68 / 60),
+    '1 vidéo · Français · 61-75 s',
+  );
+  assert.equal(getActiveRetentionFormatId(42 / 60, false), 'short');
+  assert.equal(
+    formatGenerationSummary(true, false, 42 / 60),
+    '1 vidéo · Français · 35-50 s',
+  );
+});
+
+// Même dans la fourchette, une durée libre ne rallume pas une carte format.
+check('aucun état contradictoire format et durée libre', () => {
+  assert.equal(getActiveRetentionFormatId(68 / 60, true), null);
+  assert.equal(getActiveRetentionFormatId(42 / 60, true), null);
 });
 
 console.log(`[TEST CRÉER] ${passed} cas verts.`);
