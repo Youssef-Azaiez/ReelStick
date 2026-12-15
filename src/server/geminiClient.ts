@@ -27,8 +27,29 @@ export function createGeminiAudioClient(): GoogleGenAI {
   });
 }
 
-export const geminiAi = createGeminiClient();
-export const geminiAudioAi = createGeminiAudioClient();
+// Clients Gemini paresseux : créés seulement au premier usage réel,
+// pour que le mode sans Gemini démarre sans avertissement ni clé.
+function lazyGeminiClient(factory: () => GoogleGenAI): GoogleGenAI {
+  let instance: GoogleGenAI | null = null;
+  return new Proxy({} as GoogleGenAI, {
+    get(_target, prop) {
+      if (!process.env.GEMINI_API_KEY) {
+        throw new Error(
+          'Gemini n’est pas configuré : ajoute GEMINI_API_KEY dans .env, ou utilise le mode sans Gemini (Groq, Cloudflare ou mode local).',
+        );
+      }
+      if (!instance) instance = factory();
+      const value = Reflect.get(instance as object, prop, instance);
+      return typeof value === 'function' ? value.bind(instance) : value;
+    },
+  });
+}
+
+// Client texte/image Gemini, instancié à la demande uniquement.
+export const geminiAi = lazyGeminiClient(createGeminiClient);
+
+// Client audio Gemini, instancié à la demande uniquement.
+export const geminiAudioAi = lazyGeminiClient(createGeminiAudioClient);
 
 export async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
   let lastErr: unknown;

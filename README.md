@@ -73,4 +73,14 @@ bun run test
 bun run demo
 ```
 
+Voix locale gratuite avec Piper, en 3 étapes :
+
+```bash
+python3 -m venv ~/reelstick-tts-env
+~/reelstick-tts-env/bin/pip install piper-tts
+cd ~/reelstick-tts-env && ./bin/python -m piper.download_voices fr_FR-siwis-medium en_US-lessac-medium
+```
+
+Puis dans `.env` : `LOCAL_TTS_PIPER_BIN` vers `~/reelstick-tts-env/bin/piper`, `LOCAL_TTS_MODEL_FR` et `LOCAL_TTS_MODEL_EN` vers les fichiers `.onnx` téléchargés. Preuve complète FR + EN sans aucune clé : `bun run proof:sans-gemini` (MP4 et rapport dans `demo-sans-gemini/fr/` et `demo-sans-gemini/en/`).
+
 Pour une vraie génération sans Gemini : copie `.env.example` vers `.env`, renseigne Groq et Cloudflare (et ElevenLabs ou une voix locale pour le français), puis lance `bun run dev`. Le pipeline parallélise images, voix, sous-titres et exports FR/EN avec des concurrences bornées (`REELSTICK_*_CONCURRENCY`), déduplique les visuels et narrations identiques, et bascule vite vers les secours en cas de fournisseur lent.
