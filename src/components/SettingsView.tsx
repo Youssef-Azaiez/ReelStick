@@ -295,7 +295,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-2">
               <Zap className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                Diagnostic Groq (Texte prioritaire · secours Gemini)
+                Diagnostic Groq (Texte prioritaire · sans Gemini)
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -391,7 +391,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
             <span className="font-semibold">Diagnostic :</span> {groqTestErr || groqDiag?.error}
             <p className="text-[11px] text-rose-600/80 dark:text-rose-300/80 mt-1">
-              En cas d’indisponibilité ou de quota Groq, ReelStick bascule automatiquement sur Gemini sans interrompre vos créations.
+              En cas d’indisponibilité ou de quota Groq, ReelStick bascule sur le mode local sans interrompre vos créations. Gemini reste optionnel.
             </p>
           </div>
         )}
@@ -434,7 +434,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {!groqDiag && (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Routage automatique : Groq traite en priorité le Story Engine, la reformulation narrative, la traduction FR/EN et les descriptions TikTok ; Gemini reste principal pour les images, vidéos, la QA multimodale 100 pts, les voix TTS et le secours texte.
+            Routage automatique sans Gemini : Groq pour le texte et le storyboard, Cloudflare pour les images et la voix anglaise, ElevenLabs ou voix locale Piper/espeak pour le français, décors procéduraux en secours. Gemini est optionnel.
           </p>
         )}
       </div>
@@ -450,7 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Actif en priorité pour la génération d’images de scènes via <span className="font-mono">@cf/black-forest-labs/flux-1-schnell</span> (secours automatique Gemini). Teste l’authentification et une image réelle côté serveur.
+              Actif en priorité pour la génération d’images de scènes via <span className="font-mono">@cf/black-forest-labs/flux-1-schnell</span> (décors procéduraux locaux en secours). Teste l’authentification et une image réelle côté serveur.
             </p>
           </div>
           <button

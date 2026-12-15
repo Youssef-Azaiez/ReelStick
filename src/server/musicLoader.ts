@@ -16,7 +16,7 @@ export const FREE_MUSIC_ALLOWLIST: Record<string, string> = {
 const musicBufferCache = new Map<string, Buffer>();
 
 /**
- * Loads a royalty-free MP3 track from the strict allowlist with in-memory caching and a safe 8s timeout.
+ * Loads a royalty-free MP3 track from the strict allowlist with in-memory caching and a safe 4s timeout.
  * Returns undefined on network failure so video assembly never stalls.
  */
 export async function loadMusicBufferForExport(trackId?: string): Promise<Buffer | undefined> {
@@ -28,7 +28,7 @@ export async function loadMusicBufferForExport(trackId?: string): Promise<Buffer
   if (cached) return cached;
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8_000);
+  const timer = setTimeout(() => ctrl.abort(), 4_000);
   try {
     const upstream = await fetch(upstreamUrl, {
       headers: { 'User-Agent': 'ReelStickStudio/2.0' },

@@ -396,15 +396,30 @@ export async function exportProjectToServerMp4(
       scene: p.scene,
     }));
 
-    // Render per-scene PCM audio (+ procedural SFX) and video-only segments in parallel
-    const concurrency = Math.min(3, Math.max(2, Math.floor((os.cpus()?.length || 2) / 2)));
+    // Export une seule passe quand toutes les scènes sont des images :
+    // pas d'encodage intermédiaire par scène, un seul encodage final.
+    const fastSinglePass =
+      useXfade &&
+      scenes.every((scene) => resolveSceneImagePath(scene) && !resolveSceneVideoPath(scene));
+    // Cache des effets sonores procéduraux, générés une fois par type.
+    const sfxCache = new Map<string, Promise<boolean>>();
+    const getSfxWav = (sfx: string): Promise<boolean> => {
+      const existing = sfxCache.get(sfx);
+      if (existing) return existing;
+      const promise = createSceneSfxWav(sfx, path.join(workDir, `sfx_${sfx}.wav`));
+      sfxCache.set(sfx, promise);
+      return promise;
+    };
+
+    // Audio par scène en parallèle ; segments vidéo seulement si nécessaire.
+    const concurrency = Math.min(4, Math.max(2, os.cpus()?.length || 2));
     const renderedSegments = await runWithConcurrency(
       scenePlans,
       concurrency,
       async (plan) => {
         const { idx, scene, dur, segFrames, segDur } = plan;
 
-        // 1. Prepare sample-exact 48kHz stereo PCM WAV for this scene (loudnorm BEFORE apad/atrim!)
+        // 1. Piste voix 48 kHz exacte par scène, normalisation rapide avant apad/atrim.
         const voiceOnlyPath = path.join(workDir, `voice_${String(idx).padStart(3, '0')}.wav`);
         const audioPath = path.join(workDir, `audio_${String(idx).padStart(3, '0')}.wav`);
         const audioBuf = resolveSceneAudioBuffer(scene, language, project.language);
@@ -417,14 +432,14 @@ export async function exportProjectToServerMp4(
               '-y',
               '-i', rawAudioPath,
               '-af',
-              `aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,loudnorm=I=-15:TP=-1.5:LRA=9,apad=whole_dur=${dur.toFixed(6)},atrim=0:${dur.toFixed(6)},asetpts=PTS-STARTPTS`,
+              `aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,dynaudnorm=f=150:g=15:m=12,alimiter=limit=0.95,apad=whole_dur=${dur.toFixed(6)},atrim=0:${dur.toFixed(6)},asetpts=PTS-STARTPTS`,
               '-ar', '48000',
               '-ac', '2',
               '-c:a', 'pcm_s16le',
               voiceOnlyPath,
             ]);
           } catch {
-            // Fallback without loudnorm if a very short clip fails loudnorm analysis
+            // Secours sans normalisation si un clip très court échoue.
             await execFileAsync('ffmpeg', [
               '-y',
               '-i', rawAudioPath,
@@ -443,9 +458,9 @@ export async function exportProjectToServerMp4(
         // 1b. Optional procedural server-side SFX mixed cleanly onto this scene's PCM track
         let mixedWithSfx = false;
         if (includeSfx && scene.sfx && scene.sfx !== 'none') {
-          const sfxWavPath = path.join(workDir, `sfx_${String(idx).padStart(3, '0')}.wav`);
+          const sfxWavPath = path.join(workDir, `sfx_${scene.sfx}.wav`);
           try {
-            const generated = await createSceneSfxWav(scene.sfx, sfxWavPath);
+            const generated = await getSfxWav(scene.sfx);
             if (generated && fs.existsSync(sfxWavPath)) {
               const delayMs =
                 scene.sfx === 'plaque_drop'
@@ -473,8 +488,11 @@ export async function exportProjectToServerMp4(
           fs.renameSync(voiceOnlyPath, audioPath);
         }
 
-        // 2. Render video-only segment (priority: real AI Video clip -> real AI Image with zoompan -> clean dark cinema card)
+        // 2. Segment vidéo intermédiaire, sauf export une seule passe.
         const segPath = path.join(workDir, `seg_${String(idx).padStart(3, '0')}.mp4`);
+        if (fastSinglePass) {
+          return { segPath: '', audioPath };
+        }
         const videoPath = resolveSceneVideoPath(scene);
         const imagePath = resolveSceneImagePath(scene);
 
@@ -608,12 +626,18 @@ export async function exportProjectToServerMp4(
     const musicVol = Math.max(0.05, Math.min(0.4, (req.musicVolume ?? 0.16) * EXPORT_QUALITY.musicVolumeFactor));
 
     if (useXfade && xfadeTransition) {
-      // Single-pass xfade + optional ASS subtitles + master_voice.wav + optional music (no double video re-encode!)
+      // Une seule passe : images ou segments, xfade, sous-titres, voix, musique.
       const ffmpegArgs: string[] = ['-y'];
-      for (const segPath of videoSegmentPaths) {
-        ffmpegArgs.push('-i', segPath);
+      if (fastSinglePass) {
+        for (const plan of scenePlans) {
+          ffmpegArgs.push('-loop', '1', '-framerate', '30', '-i', resolveSceneImagePath(plan.scene) as string);
+        }
+      } else {
+        for (const segPath of videoSegmentPaths) {
+          ffmpegArgs.push('-i', segPath);
+        }
       }
-      const voiceInputIdx = videoSegmentPaths.length;
+      const voiceInputIdx = scenePlans.length;
       ffmpegArgs.push('-i', masterVoicePath);
       const musicInputIdx = hasMusic ? voiceInputIdx + 1 : -1;
       if (hasMusic) {
@@ -621,13 +645,27 @@ export async function exportProjectToServerMp4(
       }
 
       const filterParts: string[] = [];
-      for (let i = 0; i < videoSegmentPaths.length; i++) {
-        filterParts.push(`[${i}:v]fps=30,settb=1/15360,format=yuv420p[vs${i}]`);
+      for (let i = 0; i < scenePlans.length; i++) {
+        if (fastSinglePass) {
+          // Zoom/pan adouci et fondu de bord, directement dans la passe unique.
+          const plan = scenePlans[i];
+          const edge =
+            i === 0
+              ? 'fade=t=in:st=0:d=0.22,'
+              : i === scenePlans.length - 1
+                ? `fade=t=out:st=${Math.max(0.25, plan.segDur - 0.3).toFixed(2)}:d=0.30,`
+                : '';
+          filterParts.push(
+            `[${i}:v]scale=${Math.round(outW * 1.1)}:${Math.round(outH * 1.1)}:force_original_aspect_ratio=increase,crop=${Math.round(outW * 1.1)}:${Math.round(outH * 1.1)},${getZoompanExpr(plan.scene.camera || 'zoom_in', plan.segFrames, outW, outH)},trim=end_frame=${plan.segFrames},setpts=PTS-STARTPTS,${edge}fps=30,settb=1/15360,format=yuv420p[vs${i}]`,
+          );
+        } else {
+          filterParts.push(`[${i}:v]fps=30,settb=1/15360,format=yuv420p[vs${i}]`);
+        }
       }
 
       let prevLabel = 'vs0';
-      for (let i = 1; i < videoSegmentPaths.length; i++) {
-        const nextLabel = i === videoSegmentPaths.length - 1 ? 'vx_final' : `vx${i}`;
+      for (let i = 1; i < scenePlans.length; i++) {
+        const nextLabel = i === scenePlans.length - 1 ? 'vx_final' : `vx${i}`;
         // La transition visuelle se termine pile au début de la voix suivante.
         const offsetSec = (scenePlans[i].startSec - xfadeDur).toFixed(6);
         filterParts.push(

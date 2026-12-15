@@ -1,6 +1,13 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import { geminiAi, withRetry } from '../server/geminiClient';
 import { routeStructuredTextJson } from '../server/textProviderRouter';
+// Secours 100 % local : même résultat structuré, zéro clé, zéro réseau.
+import {
+  buildLocalAnalysis,
+  buildLocalBible,
+  buildLocalPublicationPack,
+  buildLocalStoryboard,
+} from './localMode';
 import { PublicationPack } from '../types/media';
 import {
   CharacterProfile,
@@ -99,6 +106,8 @@ ${cleanSynopsis}
       );
       return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
     },
+    // Sans Groq ni Gemini, l'analyse locale décrit le prompt sans inventer.
+    localFallback: () => buildLocalAnalysis(synopsis) as unknown as Record<string, unknown>,
   });
 
   const parsed = routed.data;
@@ -259,6 +268,9 @@ RULES:
       );
       return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
     },
+    // Sans clé, une bible locale stable garde personnages et lieux cohérents.
+    localFallback: () =>
+      buildLocalBible(synopsis, visualStyle) as unknown as Record<string, unknown>,
   });
 
   const parsed = routed.data;
@@ -482,6 +494,25 @@ STRICT RULES:
         );
         return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       },
+      // Sans clé, le storyboard local découpe le prompt en scènes FR/EN.
+      localFallback: () => {
+        const local = buildLocalStoryboard({
+          synopsis,
+          targetMinutes: clampedMinutes,
+          visualStyle: bible.visualStyle,
+        });
+        const batchScenes = local.scenes.filter(
+          (scene) =>
+            scene.chapterNumber >= batch.startChapter &&
+            scene.chapterNumber <= batch.endChapter,
+        );
+        return {
+          titleFr: local.titleFr,
+          titleEn: local.titleEn,
+          musicStyle: local.musicStyle,
+          scenes: batchScenes.length > 0 ? batchScenes : local.scenes,
+        } as unknown as Record<string, unknown>;
+      },
     });
 
     const parsed = routedBatch.data;
@@ -629,6 +660,13 @@ RULES:
       );
       return JSON.parse((response.text ?? '{}').trim()) as Record<string, Record<string, unknown>>;
     },
+    // Sans clé, titres et hashtags thématiques sont construits localement.
+    localFallback: () =>
+      buildLocalPublicationPack({
+        titleFr: params.titleFr,
+        titleEn: params.titleEn,
+        synopsis: params.synopsis,
+      }),
   });
 
   const parsed = routed.data;

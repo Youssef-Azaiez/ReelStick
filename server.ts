@@ -51,6 +51,16 @@ import {
   runCloudflareWorkersAiDiagnostic,
 } from './src/server/cloudflareClient';
 import { routeStructuredTextJson } from './src/server/textProviderRouter';
+// Mode sans Gemini : secours locaux et décors procéduraux instantanés.
+import {
+  buildLocalDualStoryboardRaw,
+  buildLocalIdea,
+  buildLocalPublicationPack,
+  buildProceduralSceneSvg,
+  extractVisualKeywords,
+} from './src/engine/localMode';
+import { normalizeCacheKey } from './src/engine/performance';
+import { missingVoiceMessage } from './src/providers/voices/localVoiceProvider';
 import { FREE_MUSIC_ALLOWLIST, loadMusicBufferForExport } from './src/server/musicLoader';
 import { getGlobalUsageSummary } from './src/server/usageTracker';
 import { GenerationStepKey } from './src/types/jobs';
@@ -96,13 +106,13 @@ function extractApiError(err: unknown): { status: number; message: string } {
   if (/API_KEY_INVALID|PERMISSION_DENIED|403/i.test(msg)) {
     return {
       status: 403,
-      message: 'Clé API Gemini invalide ou non configurée. Vérifiez Settings > Secrets.',
+      message: 'Un fournisseur a refusé la requête (clé invalide ou accès refusé). Vérifie tes clés dans le fichier .env, ou utilise le mode local sans clé.',
     };
   }
   if (/RESOURCE_EXHAUSTED|429/i.test(msg)) {
     return {
       status: 429,
-      message: 'Limite de requêtes Gemini atteinte. Réessayez dans quelques secondes.',
+      message: 'Limite de requêtes du fournisseur atteinte. Réessaie dans quelques secondes, ou bascule en mode local.',
     };
   }
   return { status: 500, message: msg || 'Erreur serveur lors de la génération IA.' };
@@ -318,9 +328,6 @@ app.post('/api/generate-idea', async (req, res) => {
         ? 1
         : Math.max(2, Math.min(4, Number(req.body?.targetMinutes) || 2));
 
-    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
-      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
-    }
 
     const langLabel = language === 'fr' ? 'FRENCH' : 'ENGLISH';
     const targetWords = targetMinutes * 155;
@@ -371,6 +378,8 @@ Rules:
         );
         return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       },
+      // Sans aucune clé, une idée locale structurée est proposée.
+      localFallback: () => buildLocalIdea(topic, language) as unknown as Record<string, unknown>,
     });
 
     const parsed = routed.data;
@@ -400,10 +409,6 @@ app.post('/api/generate-storyboard', async (req, res) => {
     if (!story || story.length < 10) {
       return res.status(400).json({ error: 'Veuillez saisir un texte ou générer une histoire (minimum 10 caractères).' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
-    }
-
     const totalTargetSec = targetMinutes * 60;
     const minScenes = targetMinutes === 1 ? 13 : targetMinutes * 13;
     const maxScenes = targetMinutes === 1 ? 16 : targetMinutes * 15;
@@ -429,20 +434,43 @@ RULES:
 6. ${endingRule}
 7. Target length: ${sceneTarget}.`;
 
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Transform this story into a complete DUAL-LANGUAGE (FR + EN) animated stickman TikTok storyboard with custom thematic visuals:\n\n"""\n${story.slice(0, 4500)}\n"""`,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: DUAL_STORYBOARD_SCHEMA,
-        },
-      }),
-    );
+    // Groq d'abord, Gemini seulement si clé présente, sinon storyboard local.
+    const routedStoryboard = await routeStructuredTextJson<Record<string, unknown>>({
+      task: 'storyboard',
+      groqTier: 'quality',
+      groqMaxTokens: 3800,
+      groqTemperature: 0.35,
+      groqSystemPrompt:
+        systemInstruction +
+        ' Return ONLY a single valid JSON object with keys: titleFr, titleEn, captionFr, captionEn, hashtagsFr, hashtagsEn, musicStyle, cliffhangerFr, cliffhangerEn, scenes (array of {beatLabelFr, beatLabelEn, narrationFr, narrationEn, visualPrompt, visualKeywords, ambientParticles, durationSec, environment, envVariant, camera, effect, sfx, partBreakAfter, prop:{type,primaryTextFr,primaryTextEn}, characters:[{label,costume,hat,pose,expression,x,y,scale,facing}]}).',
+      groqUserPrompt: `Transform this story into a complete DUAL-LANGUAGE (FR + EN) animated stickman TikTok storyboard:\n\n${story.slice(0, 4500)}`,
+      validate: (c): c is Record<string, unknown> =>
+        Boolean(
+          c &&
+            typeof c === 'object' &&
+            Array.isArray((c as Record<string, unknown>).scenes) &&
+            ((c as Record<string, unknown>).scenes as unknown[]).length >= 3,
+        ),
+      geminiFallback: async () => {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: `Transform this story into a complete DUAL-LANGUAGE (FR + EN) animated stickman TikTok storyboard with custom thematic visuals:\n\n${story.slice(0, 4500)}`,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: DUAL_STORYBOARD_SCHEMA,
+            },
+          }),
+        );
+        return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+      },
+      localFallback: () =>
+        buildLocalDualStoryboardRaw({ story, targetMinutes, format }),
+    });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = routedStoryboard.data as Record<string, any>;
     const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes : [];
     if (rawScenes.length === 0) {
       return res.status(502).json({ error: 'Le modèle a renvoyé un storyboard vide. Réessayez.' });
@@ -611,17 +639,24 @@ app.post('/api/generate-scene-art', async (req, res) => {
     if (!visualPrompt && !narration) {
       return res.status(400).json({ error: 'Description visuelle requise.' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
-    }
 
-    const promptKey = `${visualPrompt}|${narration}`.toLowerCase();
+    // Cache par prompt normalisé : accents et casse ne doublent pas les décors.
+    const promptKey = normalizeCacheKey(`${visualPrompt} ${narration}`);
     const cached = svgArtCache.get(promptKey);
     if (cached) {
       return res.json({ svgDataUrl: cached, cached: true });
     }
 
-    const svgPrompt = `Create a cinema-grade, ultra-rich 2.5D stylized cartoon BACKGROUND illustration as pure valid SVG (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1280" width="720" height="1280">).
+    // Sans Gemini, décor procédural local immédiat, zéro attente réseau.
+    let svg: string | null = null;
+    if (!process.env.GEMINI_API_KEY?.trim()) {
+      svg = buildProceduralSceneSvg({
+        prompt: visualPrompt || narration,
+        narration,
+        includeStickman: false,
+      });
+    } else {
+      const svgPrompt = `Create a cinema-grade, ultra-rich 2.5D stylized cartoon BACKGROUND illustration as pure valid SVG (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 1280" width="720" height="1280">).
 
 SCENE TO ILLUSTRATE:
 ${visualPrompt || narration}
@@ -634,29 +669,37 @@ PRO STUDIO ART DIRECTION (Kurzgesagt × Pixar 3D Toon × @alexi.yt1 aesthetic):
   4. FOREGROUND & GROUND STAGE: Clean perspective ground/floor plane in y=830..1280 with cast shadows and subtle foreground silhouette framing at left/right edges so animated 2D stickman characters stand naturally on stage.
 - STRICTLY NO TEXT, NO LETTERS, NO NUMBERS, NO STICKMEN, NO HUMANS in the SVG (background environment & thematic objects only!).
 - Output ONLY raw <svg>...</svg> markup, zero markdown fences, zero commentary.`;
-
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: svgPrompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      }),
-    );
-
-    const sanitized = sanitizeSvg(response.text ?? '');
-    if (!sanitized) {
-      return res.status(502).json({ error: 'SVG invalide renvoyé par le générateur.' });
+      try {
+        const response = await withRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: svgPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+        );
+        svg = sanitizeSvg(response.text ?? '');
+      } catch {
+        svg = null;
+      }
+      // Gemini en échec : décor local plutôt qu'erreur bloquante.
+      if (!svg) {
+        svg = buildProceduralSceneSvg({
+          prompt: visualPrompt || narration,
+          narration,
+          includeStickman: false,
+        });
+      }
     }
 
-    const dataUrl = `data:image/svg+xml;base64,${Buffer.from(sanitized, 'utf8').toString('base64')}`;
+    const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
     if (svgArtCache.size > 120) {
       const firstKey = svgArtCache.keys().next().value;
       if (firstKey) svgArtCache.delete(firstKey);
     }
     svgArtCache.set(promptKey, dataUrl);
-    return res.json({ svgDataUrl: dataUrl });
+    return res.json({ svgDataUrl: dataUrl, provider: process.env.GEMINI_API_KEY ? 'gemini_or_local' : 'procedural_local' });
   } catch (err) {
     const { status, message } = extractApiError(err);
     return res.status(status).json({ error: message });
@@ -784,9 +827,6 @@ app.post('/api/translate-project', async (req, res) => {
     if (scenesInput.length === 0) {
       return res.status(400).json({ error: 'Aucun plan à traduire.' });
     }
-    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
-      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
-    }
 
     const targetLabel = targetLanguage === 'en' ? 'ENGLISH' : 'FRENCH';
     const compactInput = scenesInput.map((s: Record<string, any>) => ({
@@ -852,6 +892,30 @@ ${JSON.stringify(compactInput)}`;
         );
         return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       },
+      // Sans clé texte, on conserve les scènes et on le signale clairement :
+      // aucune fausse traduction n'est présentée comme réelle.
+      localFallback: () => {
+        const pack = buildLocalPublicationPack({
+          titleFr: title,
+          titleEn: title,
+          synopsis: compactInput.map((scene: { narration: string }) => scene.narration).join(' '),
+        });
+        const local = pack[targetLanguage];
+        return {
+          title,
+          caption: String(local.description || ''),
+          hashtags: local.thematicHashtags,
+          cliffhangerText:
+            targetLanguage === 'en' ? 'FOLLOW FOR PART 2' : 'ABONNE-TOI POUR LA PARTIE 2',
+          scenes: compactInput.map((scene: Record<string, string>) => ({
+            ...scene,
+            visualPrompt: '',
+            visualKeywords: extractVisualKeywords(scene.narration).join(' '),
+          })),
+          translationNotice:
+            'Mode local sans clé : textes conservés tels quels. Ajoute GROQ_API_KEY dans .env pour une vraie traduction FR/EN.',
+        } as Record<string, unknown>;
+      },
     });
 
     const parsed = routed.data;
@@ -866,6 +930,7 @@ ${JSON.stringify(compactInput)}`;
           ? String(parsed.cliffhangerText || (targetLanguage === 'en' ? 'FOLLOW FOR PART 2' : 'ABONNE-TOI POUR LA PARTIE 2'))
           : '',
       scenes: Array.isArray(parsed.scenes) ? parsed.scenes : [],
+      translationNotice: typeof parsed.translationNotice === 'string' ? parsed.translationNotice : undefined,
       provider: routed.provider,
       model: routed.model,
     });
@@ -883,9 +948,6 @@ app.post('/api/generate-trends', async (req, res) => {
     const language = req.body?.language === 'en' ? 'en' : 'fr';
     const partLabel = String(req.body?.partLabel || '').slice(0, 40);
 
-    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
-      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
-    }
 
     const langLabel = language === 'en' ? 'ENGLISH' : 'FRENCH';
     const trendsPrompt = `Generate a high-retention viral TikTok post description and 10 thematic discovery TikTok hashtags (without #) in ${langLabel} for this narrative video.
@@ -926,6 +988,19 @@ Make the caption short, curiosity-provoking, and debate-triggering for TikTok co
         );
         return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       },
+      // Sans clé, description et hashtags thématiques construits localement.
+      localFallback: () => {
+        const pack = buildLocalPublicationPack({
+          titleFr: title,
+          titleEn: title,
+          synopsis: story || title,
+        });
+        const local = pack[language];
+        return {
+          caption: String(local.description || ''),
+          hashtags: local.thematicHashtags,
+        } as Record<string, unknown>;
+      },
     });
 
     const parsed = routed.data;
@@ -960,9 +1035,6 @@ app.post('/api/generate-hooks', async (req, res) => {
 
     if (!story && !currentHook) {
       return res.status(400).json({ error: 'Histoire requise pour générer des accroches.' });
-    }
-    if (!process.env.GEMINI_API_KEY && !isGroqConfigured()) {
-      return res.status(500).json({ error: 'Aucune clé texte configurée (GROQ_API_KEY ou GEMINI_API_KEY).' });
     }
 
     const validCameras = new Set(['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'whip_in', 'shake', 'dolly_push', 'static_punch']);
@@ -1029,6 +1101,42 @@ Each spoken line MUST be 9 to 15 words (3 seconds spoken max), zero filler ("Tod
         );
         return JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       },
+      // Sans clé, trois accroches gabarits FR/EN prêtes à tester.
+      localFallback: () =>
+        ({
+          hooks: [
+            {
+              angle: 'Paradoxe choc',
+              narrationFr: 'Personne ne croyait à ce plan complètement fou.',
+              narrationEn: 'Nobody believed in this completely crazy plan.',
+              beatLabelFr: 'Accroche choc',
+              beatLabelEn: 'Opening Hook',
+              camera: 'whip_in',
+              effect: 'speed_lines',
+              reason: 'Contradiction immédiate qui bloque le scroll.',
+            },
+            {
+              angle: 'Chiffre fou',
+              narrationFr: 'En trois secondes, tout a basculé pour toujours.',
+              narrationEn: 'In three seconds, everything changed forever.',
+              beatLabelFr: 'Chiffre fou',
+              beatLabelEn: 'Crazy Number',
+              camera: 'zoom_in',
+              effect: 'red_aura_cracks',
+              reason: 'Chiffre concret et tension immédiate.',
+            },
+            {
+              angle: 'Mystère immédiat',
+              narrationFr: 'Ce qu’il découvre ensuite dépasse tout.',
+              narrationEn: 'What he discovers next beats everything.',
+              beatLabelFr: 'Mystère',
+              beatLabelEn: 'Mystery',
+              camera: 'dolly_push',
+              effect: 'sweat_drop',
+              reason: 'Boucle ouverte qui force à rester.',
+            },
+          ],
+        }) as Record<string, unknown>,
     });
 
     const parsed = routed.data;
@@ -1065,7 +1173,7 @@ app.post('/api/tts', async (req, res) => {
 
     const chain = getVoiceProviderChain(language);
     if (chain.length === 0) {
-      return res.status(500).json({ error: 'Aucun fournisseur vocal configuré côté serveur.' });
+      return res.status(400).json({ error: missingVoiceMessage(language) });
     }
 
     let lastErr: unknown;
@@ -1213,10 +1321,6 @@ app.post('/api/jobs', heavyApiLimiter, (req, res) => {
     if (synopsis.length < 15) {
       return res.status(400).json({ error: 'Veuillez saisir un synopsis d’au moins 15 caractères.' });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: 'GEMINI_API_KEY manquante sur le serveur.' });
-    }
-
     const targetMinutes = Math.max(0.5, Math.min(20, Number(req.body?.targetMinutes) || 1));
     const visualStyle: VisualStyle = VALID_VISUAL_STYLES.has(req.body?.visualStyle)
       ? req.body.visualStyle
@@ -1232,13 +1336,23 @@ app.post('/api/jobs', heavyApiLimiter, (req, res) => {
     const voice = VALID_VOICES.has(req.body?.voice) ? req.body.voice : 'Fenrir';
     const musicTrackId = typeof req.body?.musicTrackId === 'string' ? req.body.musicTrackId : 'hidden_agenda';
     const includeSubtitles = req.body?.includeSubtitles !== false;
+    const requestedLanguages = languages.length > 0 ? languages : ['fr' as const];
+
+    // Contrôle voix immédiat, avant tout travail : si aucune voix n'est
+    // disponible pour une langue demandée, on le dit tout de suite,
+    // en français clair, au lieu d'échouer après plusieurs minutes.
+    for (const lang of requestedLanguages) {
+      if (getVoiceProviderChain(lang).length === 0) {
+        return res.status(400).json({ error: missingVoiceMessage(lang) });
+      }
+    }
 
     const { job, project } = startGenerationJob({
       synopsis,
       targetMinutes,
       visualStyle,
       costMode,
-      languages: languages.length > 0 ? languages : ['fr', 'en'],
+      languages: requestedLanguages,
       primaryLanguage,
       format,
       voice,

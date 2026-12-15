@@ -501,7 +501,8 @@ async function testGroqTextRouterAndGuardrails() {
   assert.equal(okRoute.fallbackUsed, false);
   assert.equal(geminiCalled, false, 'Gemini fallback must not be called when Groq succeeds');
 
-  // 4. Automatic fallback to Gemini when Groq throws a 429 quota error
+  // 4. Secours Gemini seulement quand une clé Gemini est configurée
+  process.env.GEMINI_API_KEY = 'cle-test-fictive';
   const fallbackRoute = await routeStructuredTextJson<{ caption: string }>({
     task: 'tiktok_pack',
     groqTier: 'fast',
@@ -515,8 +516,28 @@ async function testGroqTextRouterAndGuardrails() {
   assert.equal(fallbackRoute.provider, 'gemini');
   assert.equal(fallbackRoute.fallbackUsed, true);
   assert.equal(fallbackRoute.data.caption, 'Secours Gemini OK');
+  delete process.env.GEMINI_API_KEY;
 
-  console.log('  PASS: Groq priority routing, Gemini automatic fallback, text-only guardrails & secret redaction verified.');
+  // 5. Sans clé Gemini, le secours local prend le relais sans appeler Gemini
+  let geminiCalledWithoutKey = false;
+  const localRoute = await routeStructuredTextJson<{ caption: string }>({
+    task: 'tiktok_pack',
+    groqTier: 'fast',
+    groqSystemPrompt: 'test',
+    groqUserPrompt: 'test',
+    groqExecutor: async () => {
+      throw new Error('Quota Groq atteint (HTTP 429)');
+    },
+    geminiFallback: async () => {
+      geminiCalledWithoutKey = true;
+      return { caption: 'Ne doit jamais être appelé' };
+    },
+    localFallback: () => ({ caption: 'Secours local OK' }),
+  });
+  assert.equal(localRoute.provider, 'local');
+  assert.equal(geminiCalledWithoutKey, false);
+
+  console.log('  PASS: Groq priority routing, Gemini optional fallback, local fallback without key, text-only guardrails & secret redaction verified.');
 }
 
 async function testCloudflareRegistryAndUsageTracker() {

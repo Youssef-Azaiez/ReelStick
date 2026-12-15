@@ -1,6 +1,6 @@
 # ReelStick V2 — Studio IA de Création Vidéo Narrative 9:16
 
-ReelStick V2 est un studio de création de vidéos narratives verticales (9:16 pour TikTok, Reels, Shorts) qui transforme un simple synopsis en un projet complet bilingue **Français + Anglais** : compréhension narrative, **Visual Bible** persistante, storyboard structuré, génération d'images et d'animations IA contrôlées par QA multimodale (100 points), voix Gemini TTS, sous-titres synchronisés au mot, export **MP4 H.264/AAC 1080×1920** vérifié par `ffprobe` et fichiers `.srt`.
+ReelStick V2 est un studio de création de vidéos narratives verticales (9:16 pour TikTok, Reels, Shorts) qui transforme un simple synopsis en un projet complet bilingue **Français + Anglais** : compréhension narrative, **Visual Bible** persistante, storyboard structuré, génération d'images et d'animations, voix FR/EN (ElevenLabs, Cloudflare, locale ou Gemini optionnel), sous-titres synchronisés au mot, export **MP4 H.264/AAC 1080×1920** vérifié par `ffprobe` et fichiers `.srt`.
 
 ---
 
@@ -22,8 +22,10 @@ ReelStick V2 est un studio de création de vidéos narratives verticales (9:16 p
 
 Copiez `.env.example` vers `.env` et renseignez les variables nécessaires côté serveur :
 
-- `GEMINI_API_KEY` *(obligatoire)* : active le Story Engine, la Visual Bible, la QA multimodale, les voix Gemini TTS, ainsi que la génération d'images (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-2.1`) et de vidéos (`gemini-omni-1.2-flash`) lorsque le billing du projet Google Cloud est activé.
-- `KLING_ACCESS_KEY`, `KLING_SECRET_KEY`, `RUNWAY_API_KEY`, `ELEVENLABS_API_KEY` *(optionnels)* : détectés automatiquement côté serveur et visibles en lecture seule dans **Paramètres**.
+- **Sans Gemini (recommandé)** : `GROQ_API_KEY` pour le texte et le storyboard, `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` pour les images et la voix anglaise, `ELEVENLABS_API_KEY` ou une voix locale (Piper via `LOCAL_TTS_MODEL_FR`, ou espeak-ng détecté automatiquement) pour la voix française.
+- **Sans aucune clé** : storyboard local construit depuis le prompt, décors procéduraux dessinés par le code, sous-titres synchronisés et export MP4. Seule la voix demande un moteur local (Piper/espeak) ou une clé ElevenLabs/Cloudflare/Gemini ; l'app le dit clairement dès le départ si aucun n'est disponible.
+- `GEMINI_API_KEY` *(optionnel)* : ajoute le secours texte, la QA visuelle multimodale, les voix Gemini et la génération d'images/vidéos Gemini quand la clé est présente. Jamais obligatoire.
+- `KLING_ACCESS_KEY`, `KLING_SECRET_KEY`, `RUNWAY_API_KEY` *(optionnels)* : animation vidéo IA, sinon animation cinéma FFmpeg.
 - `ffmpeg` et `ffprobe` doivent être installés sur la machine serveur pour l'export MP4 serveur.
 
 ---
@@ -71,4 +73,14 @@ bun run test
 bun run demo
 ```
 
-Pour une vraie génération, copie `.env.example` vers `.env`, renseigne `GEMINI_API_KEY` côté serveur, puis lance `bun run dev`.
+Voix locale gratuite avec Piper, en 3 étapes :
+
+```bash
+python3 -m venv ~/reelstick-tts-env
+~/reelstick-tts-env/bin/pip install piper-tts
+cd ~/reelstick-tts-env && ./bin/python -m piper.download_voices fr_FR-siwis-medium en_US-lessac-medium
+```
+
+Puis dans `.env` : `LOCAL_TTS_PIPER_BIN` vers `~/reelstick-tts-env/bin/piper`, `LOCAL_TTS_MODEL_FR` et `LOCAL_TTS_MODEL_EN` vers les fichiers `.onnx` téléchargés. Preuve complète FR + EN sans aucune clé : `bun run proof:sans-gemini` (MP4 et rapport dans `demo-sans-gemini/fr/` et `demo-sans-gemini/en/`).
+
+Pour une vraie génération sans Gemini : copie `.env.example` vers `.env`, renseigne Groq et Cloudflare (et ElevenLabs ou une voix locale pour le français), puis lance `bun run dev`. Le pipeline parallélise images, voix, sous-titres et exports FR/EN avec des concurrences bornées (`REELSTICK_*_CONCURRENCY`), déduplique les visuels et narrations identiques, et bascule vite vers les secours en cas de fournisseur lent.
