@@ -16,7 +16,7 @@ import {
 import { analyzeWavBufferServer } from '../providers/voices/voiceProviders';
 import { extractApiError } from '../server/geminiClient';
 import { loadMusicBufferForExport } from '../server/musicLoader';
-import { getJobUsageSummary, recordProviderUsage } from '../server/usageTracker';
+import { getJobUsageSummary } from '../server/usageTracker';
 import {
   createInitialJobSteps,
   FinalMp4ExportMeta,

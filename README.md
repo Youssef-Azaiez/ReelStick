@@ -6,7 +6,7 @@ ReelStick V2 est un studio de création de vidéos narratives verticales (9:16 p
 
 ## Architecture V2
 
-- **Frontend** (`src/`): React 19 + TypeScript + Tailwind CSS v4 (design inspiré Revolut, **Mode Clair & Mode Sombre**, navigation en 4 onglets `Créer`, `Mes vidéos`, `Ressources`, `Paramètres` + Studio d'édition & Suivi de génération 12 étapes).
+- **Frontend** (`src/`): React 19 + TypeScript + Tailwind CSS v4 (interface sombre simple et lisible, navigation en 3 entrées `Créer`, `Mes vidéos`, `Réglages` + suivi de génération en 12 étapes).
 - **Backend** (`server.ts`, `src/server/`): Express 4 monté avec `vite.middlewares` en dev, stockage persistant sur disque (`.reelstick-data/`), streaming sécurisé `/api/media/:assetId` avec support HTTP Range.
 - **Moteurs IA** (`src/engine/`, `src/providers/`):
   - `src/engine/storyEngine.ts` : Analyse du synopsis (`StoryAnalysis`), création de la `StoryBible` (`character_001`…, `location_001`…), storyboard structuré bilingue FR/EN, pack publication TikTok honnête.
@@ -34,19 +34,20 @@ Copiez `.env.example` vers `.env` et renseignez les variables nécessaires côt�
 
 ```bash
 # Installer les dépendances
-npm install
+bun install
 
 # Démarrer le studio en développement (port 3000)
-npm run dev
+bun run dev
 
 # Vérifier les types TypeScript
-npm run lint
+bun run lint
 
 # Compiler le bundle de production
-npm run build
+bun run build
 
-# Lancer la suite de tests réels V2 (Sécurité, FFmpeg/FFprobe MP4, Reprise Job, Story Engine)
-npx tsx scripts/test-v2.ts
+# Lancer la suite complète de tests (défauts, synchro voix, rétention,
+# mode sans Gemini, sécurité, export FFmpeg/FFprobe réel)
+bun run test
 ```
 
 Pour la documentation technique complète de l'architecture V2, consultez [`docs/REELSTICK_V2.md`](docs/REELSTICK_V2.md).

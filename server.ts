@@ -606,13 +606,13 @@ RULES:
 
     const localizedMeta = {
       fr: {
-        title: String(parsed.titleFr || 'Vidéo StickReel'),
+        title: String(parsed.titleFr || 'Vidéo ReelStick'),
         caption: String(parsed.captionFr || ''),
         hashtags: cleanTags(parsed.hashtagsFr, ['pourtoi', 'storytime', 'stickman', 'animation', 'histoire', 'incroyable', 'viral', 'culturegenerale']),
         cliffhangerText: format === 'series' ? String(parsed.cliffhangerFr || 'ABONNE-TOI POUR LA PARTIE 2') : '',
       },
       en: {
-        title: String(parsed.titleEn || 'StickReel Video'),
+        title: String(parsed.titleEn || 'ReelStick Video'),
         caption: String(parsed.captionEn || ''),
         hashtags: cleanTags(parsed.hashtagsEn, ['fyp', 'viral', 'storytime', 'stickman', 'stickmananimation', 'didyouknow', 'historyfacts', 'part2']),
         cliffhangerText: format === 'series' ? String(parsed.cliffhangerEn || 'FOLLOW FOR PART 2') : '',
@@ -737,7 +737,7 @@ app.get('/api/scene-photo', async (req, res) => {
     try {
       const ovResp = await fetch(
         `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=8&license_type=commercial`,
-        { headers: { 'User-Agent': 'StickReelStudio/1.0' } },
+        { headers: { 'User-Agent': 'ReelStick/1.0' } },
       );
       if (ovResp.ok) {
         const ovData = (await ovResp.json()) as {
@@ -762,7 +762,7 @@ app.get('/api/scene-photo', async (req, res) => {
       try {
         const wmResp = await fetch(
           `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=6&prop=imageinfo&iiprop=url|size&iiurlwidth=1440&format=json`,
-          { headers: { 'User-Agent': 'StickReelStudio/1.0' } },
+          { headers: { 'User-Agent': 'ReelStick/1.0' } },
         );
         if (wmResp.ok) {
           const wmData = (await wmResp.json()) as {
@@ -792,7 +792,7 @@ app.get('/api/scene-photo', async (req, res) => {
     for (const url of candidates.slice(0, 5)) {
       if (!isSafeExternalMediaUrl(url)) continue;
       try {
-        const imgResp = await fetch(url, { headers: { 'User-Agent': 'StickReelStudio/1.0' } });
+        const imgResp = await fetch(url, { headers: { 'User-Agent': 'ReelStick/1.0' } });
         if (!imgResp.ok) continue;
         const ct = imgResp.headers.get('content-type') || '';
         if (!ct.startsWith('image/')) continue;
@@ -1681,7 +1681,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`StickReel Studio server running on http://0.0.0.0:${PORT}`);
+    console.log(`ReelStick server running on http://0.0.0.0:${PORT}`);
   });
 }
 

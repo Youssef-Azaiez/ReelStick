@@ -291,7 +291,7 @@ export class GeminiVoiceProvider implements VoiceGenerationProvider {
           if (attempt < maxAttempts) {
             const parsedDelay = parseGeminiRetryDelayMs(msg);
             const waitMs = Math.min(45_000, Math.max(10_000, (parsedDelay ?? 18_000) + 1_500));
-            console.log(
+            console.warn(
               `[GeminiTTS:${model}] Limite RPM atteinte (tentative ${attempt}/${maxAttempts}), attente ${Math.round(waitMs / 1000)}s...`,
             );
             await new Promise((r) => setTimeout(r, waitMs));

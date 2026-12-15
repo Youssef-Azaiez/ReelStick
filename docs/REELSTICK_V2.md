@@ -2,7 +2,7 @@
 
 ## 1. Synthèse de la refonte
 
-ReelStick V2 fait évoluer l'application existante StickReel Studio vers un studio de création vidéo narrative complet, sans casser aucune des 18 fonctionnalités d'origine (storyboard bilingue FR/EN, voix Gemini TTS, banque musicale, mixage & auto-ducking, bruitages, découpage ~1 minute, lecteur & timeline, inspecteur de scène, régénérations individuelles, accroches 0-3s, descriptions & hashtags, bibliothèque multi-projets, duplication, couvertures TikTok 9:16, exports multilingues et `.srt`).
+ReelStick est un studio de création vidéo narrative complet : prompt vers MP4 vertical 1080×1920, storyboard bilingue FR/EN, voix synchronisée aux scènes et aux sous-titres, banque musicale, mixage, lecteur et timeline, inspecteur de scène, régénérations individuelles, accroches, descriptions et hashtags, bibliothèque de projets, couvertures TikTok 9:16, exports multilingues et `.srt`. Le parcours fonctionne sans aucune clé API en mode 100 % local, et gagne en qualité avec Groq, Cloudflare ou ElevenLabs quand leurs clés sont présentes côté serveur. Gemini reste un fournisseur optionnel, jamais obligatoire.
 
 Le mode **Stickman 2.5D** reste disponible comme style optionnel, tandis que **Réalisme cinématographique** (`cinematic_realism`), **Animation 3D** (`3d_animation`) et **Illustration narrative** (`illustrated`) deviennent les moteurs visuels de premier plan.
 
@@ -37,7 +37,10 @@ Le mode **Stickman 2.5D** reste disponible comme style optionnel, tandis que **R
 - `src/providers/images/klingImageProvider.ts` : Adaptateur optionnel Kling Image.
 - `src/providers/videos/geminiVideoProvider.ts` : Animation vidéo 9:16 réelle via `gemini-omni-1.2-flash` (Interactions API).
 - `src/providers/videos/externalVideoProviders.ts` : Adaptateurs optionnels Kling Video et Runway Gen-3/Gen-4.
-- `src/providers/voices/voiceProviders.ts` : `GeminiVoiceProvider` (Voix FR/EN Gemini TTS + analyse réelle de durée WAV) et `ElevenLabsVoiceProvider` optionnel.
+- `src/providers/voices/voiceProviders.ts` : `ElevenLabsVoiceProvider` en premier choix FR/EN si la clé est présente, `CloudflareVoiceProvider` pour l'anglais, `GeminiVoiceProvider` optionnel, avec analyse réelle de durée audio pour la synchronisation.
+- `src/providers/voices/localVoiceProvider.ts` : voix 100 % locale sans clé (Piper ou espeak-ng détectés sur la machine, ou commande personnalisée).
+- `src/providers/images/cloudflareImageProvider.ts` : génération d'images Cloudflare Workers AI, secours procédural stickman dessiné par le code si aucun fournisseur d'images n'est configuré.
+- `src/engine/localMode.ts`, `src/engine/retention.ts`, `src/engine/voiceSync.ts`, `src/engine/performance.ts` : storyboard local sans clé, formats de rétention TikTok 61-75 s et Court 35-50 s, durée d'écran pilotée par la narration réelle, parallélisation bornée et cache.
 - `src/providers/storage/diskStorage.ts` : Persistance atomique dans `.reelstick-data/` (`projects/`, `media/`, `jobs/`, `tmp/`, `assets-index.json`) avec déduplication par hash de prompt.
 
 ### Sous-titres, FFmpeg & Orchestrateur (`src/engine/`)
@@ -70,14 +73,14 @@ Le mode **Stickman 2.5D** reste disponible comme style optionnel, tandis que **R
 
 ---
 
-## 4. Refonte UX / UI (Clair & Sombre)
+## 4. UX / UI
 
-- **Thème** (`src/index.css`) : Variables CSS sémantiques Clair (par défaut, fond `#F7F8FA`, surfaces blanches, typographie haute lisibilité) et Sombre (`#0B0D12`, surfaces `#141821`), bascule persistante en en-tête et dans Paramètres.
-- **Navigation simplifiée (4 onglets)** :
-  1. `Créer` (`CreateStudioView.tsx`) : Synopsis, durée (1, 2, 3, 5, 10 min ou personnalisée), style visuel, mode d'animation avec estimation dynamique, options avancées repliables, bouton unique « Générer la vidéo ».
-  2. `Mes vidéos` (`MyVideosView.tsx`) : Galerie unifiée des projets serveur & locaux + suivi des jobs actifs ou interrompus.
-  3. `Ressources` (`AssetsView.tsx`) : Visual Bible (fiches personnages & lieux), médias générés, banque musicale libre de droits et presets narratifs.
-  4. `Paramètres` (`SettingsView.tsx`) : Thème Clair/Sombre, préférences par défaut et statut en lecture seule des moteurs serveur (**aucun champ de clé API dans l'interface**).
+- **Thème** (`src/index.css`) : interface sombre simple et lisible par défaut, thème clair disponible, choix enregistré localement et basculable dans Réglages.
+- **Navigation en 3 entrées** :
+  1. `Créer` (`CreateStudioView.tsx`) : prompt en grand, Français/English, un seul choix de durée visible (TikTok 61-75 s par défaut, Court 35-50 s), anciennes durées rangées dans Options sous « Durée personnalisée », récapitulatif avant génération, gros bouton « Générer ma vidéo ».
+  2. `Mes vidéos` (`MyVideosView.tsx`) : galerie unifiée des projets serveur et locaux, suivi des jobs actifs ou interrompus.
+  3. `Réglages` (`SettingsView.tsx`) : thème, préférences par défaut et état en lecture seule des fournisseurs serveur (**aucun champ de clé API dans l'interface**).
+  - `Ressources` (`AssetsView.tsx`) reste accessible en secondaire, sans encombrer la navigation : Visual Bible, médias générés, banque musicale et presets narratifs.
 - **Vues contextuelles** :
   - `GenerationProgressView.tsx` : Suivi temps réel des 12 étapes avec actions Annuler, Reprendre, Relancer une étape, Ouvrir dans le Studio.
   - Studio (`VideoPreview.tsx`, `SceneInspector.tsx`, `ExportStudioModal.tsx`) : Prévisualisation des clips vidéo IA + images IA + Stickman 2.5D, score QA 100 points dans l'inspecteur, export serveur MP4 H.264/AAC prioritaire avec rapport `ffprobe`.
@@ -98,12 +101,13 @@ Le mode **Stickman 2.5D** reste disponible comme style optionnel, tandis que **R
 
 - **Routage automatique texte (`src/server/groqClient.ts`, `src/server/textProviderRouter.ts`)** :
   - **Groq en priorité** dès que `GROQ_API_KEY` est configurée côté serveur pour : Story Engine (`analyzeSynopsis`, `createVisualBible`, `buildStructuredStoryboard`), génération/reformulation d'histoires (`/api/generate-idea`), traduction FR/EN (`/api/translate-project`), descriptions & hashtags TikTok (`generatePublicationPack`, `/api/generate-trends`) et accroches 0–3 s (`/api/generate-hooks`).
-  - **Modèles vérifiés dynamiquement** via `GET /openai/v1/models` (cache 10 min) : sélection automatique parmi les modèles réellement exposés sur la clé active (ex. `openai/gpt-oss-120b` pour le Story Engine et `openai/gpt-oss-20b` pour les tâches rapides FR/EN, TikTok et le diagnostic minimal ; limites gratuites mesurées en direct : `1 000 req/jour` et `8 000 tokens/min` sur `openai/gpt-oss-20b`, affichées dans *Paramètres*).
-  - **Secours automatique Gemini (`gemini-4-hydrogen`)** : si `GROQ_API_KEY` est absente, en limite de quota (`429`, avec pause automatique), en erreur réseau ou si la validation JSON échoue, le routeur bascule instantanément sur Gemini.
-  - **Séparation stricte** : Groq n'est **jamais** utilisé pour la génération d'images, la génération de vidéos, la QA visuelle multimodale 100 pts, le TTS ou l'alignement audio — ces tâches restent 100 % sur Gemini (et providers média dédiés).
-  - **Diagnostic intégré** : onglet **Paramètres** → bouton *Tester Groq* (`POST /api/providers/groq/test`, protégé par rate-limiter) affichant le modèle vérifié, la latence, les quotas restants, la liste des modèles chat disponibles et les erreurs éventuelles (avec masquage automatique des clés).
-- **Opérationnels immédiatement avec `GEMINI_API_KEY` + FFmpeg local** :
-  - Story Engine (`gemini-4-hydrogen`), Visual Bible, Storyboard bilingue, Pack publication honnête, QA multimodale, Gemini TTS (`gemini-3.8-flash-lite-tts`), export serveur MP4 H.264/AAC via `ffmpeg` + vérification `ffprobe`, sous-titres `.srt`/`.ass`, persistance jobs & projets.
+  - **Modèles vérifiés dynamiquement** via `GET /openai/v1/models` (cache 10 min) : sélection automatique parmi les modèles réellement exposés sur la clé active (ex. `openai/gpt-oss-120b` pour le Story Engine et `openai/gpt-oss-20b` pour les tâches rapides FR/EN, TikTok et le diagnostic minimal ; limites gratuites mesurées en direct : `1 000 req/jour` et `8 000 tokens/min` sur `openai/gpt-oss-20b`, affichées dans *Réglages*).
+  - **Secours automatique** : si `GROQ_API_KEY` est absente, en limite de quota (`429`, avec pause automatique), en erreur réseau ou si la validation JSON échoue, le routeur bascule sur Gemini quand sa clé est présente, sinon sur le storyboard local construit depuis le prompt. Aucune clé n'est obligatoire.
+  - **Séparation stricte** : Groq n'est **jamais** utilisé pour la génération d'images, la génération de vidéos, la QA visuelle multimodale 100 pts, le TTS ou l'alignement audio. Les images viennent de Cloudflare, Gemini ou Kling, ou des décors procéduraux ; la voix d'ElevenLabs, Cloudflare en anglais, Piper/espeak en local, ou Gemini en option.
+  - **Diagnostic intégré** : écran **Réglages** → bouton *Tester Groq* (`POST /api/providers/groq/test`, protégé par rate-limiter) affichant le modèle vérifié, la latence, les quotas restants, la liste des modèles chat disponibles et les erreurs éventuelles (avec masquage automatique des clés).
+- **Opérationnels sans aucune clé, avec FFmpeg et une voix locale (Piper/espeak)** :
+  - Storyboard local FR/EN, décors procéduraux stickman, voix locale synchronisée aux scènes et aux sous-titres, formats de rétention 61-75 s et 35-50 s, export serveur MP4 H.264/AAC via `ffmpeg` + vérification `ffprobe`, sous-titres `.srt`/`.ass`, persistance jobs et projets.
+- **Qualité supérieure avec clés optionnelles** : Groq pour les histoires, Cloudflare pour les images et la voix anglaise, ElevenLabs pour la voix FR/EN, Gemini en secours texte, QA visuelle, voix, images et vidéos quand sa clé est présente.
 - **Dépendants d'une clé Gemini avec facturation (billing) activée** :
   - Génération d'images réelles (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-2.1`) et génération vidéo native (`gemini-omni-1.2-flash`). Si le quota ou la facturation refuse l'appel, ReelStick signale clairement l'erreur dans le job sans jamais substituer un faux SVG ou une image factice.
-- **Providers optionnels** : Kling, Runway et ElevenLabs s'activent dès que leurs variables serveur correspondantes sont renseignées dans `.env`.
+- **Providers optionnels** : Groq, Cloudflare, ElevenLabs, Gemini, Kling et Runway s'activent dès que leurs variables serveur correspondantes sont renseignées dans `.env`, avec bascule automatique vers les secours locaux en cas d'absence ou d'erreur.

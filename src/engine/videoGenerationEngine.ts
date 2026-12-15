@@ -12,7 +12,6 @@ import {
   CloudflareVoiceProvider,
   ElevenLabsVoiceProvider,
   GeminiVoiceProvider,
-  isGeminiTtsInCooldown,
 } from '../providers/voices/voiceProviders';
 import { GeminiSubtitleAlignmentProvider } from './subtitleEngine';
 // Voix locale sans clé : Piper ou espeak détectés sur la machine.
