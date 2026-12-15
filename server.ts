@@ -60,6 +60,8 @@ import {
   extractVisualKeywords,
 } from './src/engine/localMode';
 import { normalizeCacheKey } from './src/engine/performance';
+// Calibrage rétention partagé par les endpoints storyboard et idée.
+import { planRetention, speechRateForProvider } from './src/engine/retention';
 import { missingVoiceMessage } from './src/providers/voices/localVoiceProvider';
 import { FREE_MUSIC_ALLOWLIST, loadMusicBufferForExport } from './src/server/musicLoader';
 import { getGlobalUsageSummary } from './src/server/usageTracker';
@@ -323,18 +325,22 @@ app.post('/api/generate-idea', async (req, res) => {
     const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim().slice(0, 300) : '';
     const language = req.body?.language === 'en' ? 'en' : 'fr';
     const format = req.body?.format === 'full60' ? 'full60' : 'series';
-    const targetMinutes =
-      format === 'full60'
-        ? 1
-        : Math.max(2, Math.min(4, Number(req.body?.targetMinutes) || 2));
-
-
+    // La durée demandée par l'écran Créer pilote l'idée, format rétention compris.
+    const targetMinutes = Math.max(
+      0.5,
+      Math.min(4, Number(req.body?.targetMinutes) || 68 / 60),
+    );
     const langLabel = language === 'fr' ? 'FRENCH' : 'ENGLISH';
-    const targetWords = targetMinutes * 155;
+    const ideaPlan = planRetention({
+      targetSec: targetMinutes * 60,
+      rateFr: speechRateForProvider(getVoiceProviderChain('fr')[0]?.id, 'fr'),
+      rateEn: speechRateForProvider(getVoiceProviderChain('en')[0]?.id, 'en'),
+    });
+    const targetWords = language === 'fr' ? ideaPlan.wordsFr : ideaPlan.wordsEn;
     const formatRule =
       format === 'series'
         ? `Write a full, rich ${targetMinutes}-minute viral multi-part story (~${targetWords} words total), naturally structured into ${targetMinutes} distinct ~1-minute episodes (Part 1, Part 2${targetMinutes >= 3 ? ', Part 3' : ''}${targetMinutes >= 4 ? ', Part 4' : ''}). End every minute mark on an intense cliffhanger before the final minute delivers the mind-blowing true reveal and payoff.`
-        : 'Write a complete 60-second viral story (~155 words) with an absurd opening hook, concrete numbers, escalating conflict, a funny contrast, and a mind-blowing factual twist/ending.';
+        : `Write a complete retention story of about ${Math.round(targetMinutes * 60)} seconds (~${targetWords} words): 6-9 word strange hook first, an open question, a revelation every 7-10 seconds, escalation, payoff, and a final line looping back to the exact hook words.`;
 
     const prompt = `Invent an unforgettable, true-feeling historical, scientific, engineering, survival, or psychology micro-story in the exact viral TikTok storytelling style of @alexi.yt1.
 Language: ${langLabel}.
@@ -409,10 +415,13 @@ app.post('/api/generate-storyboard', async (req, res) => {
     if (!story || story.length < 10) {
       return res.status(400).json({ error: 'Veuillez saisir un texte ou générer une histoire (minimum 10 caractères).' });
     }
-    const totalTargetSec = targetMinutes * 60;
-    const minScenes = targetMinutes === 1 ? 13 : targetMinutes * 13;
-    const maxScenes = targetMinutes === 1 ? 16 : targetMinutes * 15;
-    const sceneTarget = `${minScenes} to ${maxScenes} fast-cut scenes (~${totalTargetSec} to ${totalTargetSec + 12} seconds total — ~14 scenes per minute, each 3.8–4.5s long)`;
+    const totalTargetSec = Math.round(targetMinutes * 60);
+    const retentionPlan = planRetention({
+      targetSec: totalTargetSec,
+      rateFr: speechRateForProvider(getVoiceProviderChain('fr')[0]?.id, 'fr'),
+      rateEn: speechRateForProvider(getVoiceProviderChain('en')[0]?.id, 'en'),
+    });
+    const sceneTarget = `exactly about ${retentionPlan.sceneCount} fast-cut scenes for ~${totalTargetSec} seconds total, about ${retentionPlan.wordsFr} French words and ${retentionPlan.wordsEn} English words in total, calibrated to the voice engine so the final MP4 lands in the announced range`;
 
     const endingRule =
       format === 'series'
@@ -420,13 +429,13 @@ app.post('/api/generate-storyboard', async (req, res) => {
 - Structure into ${targetMinutes} distinct ~60-second acts (~14 scenes per minute).
 - Mark "partBreakAfter": true ONLY on the ${targetMinutes - 1} cliffhanger cut scene(s) around 60s${targetMinutes >= 3 ? ', 120s' : ''}${targetMinutes >= 4 ? ', 180s' : ''}. Set "partBreakAfter": false on the very last scene.
 - Set cliffhangerFr to "ABONNE-TOI POUR LA PARTIE 2" and cliffhangerEn to "FOLLOW FOR PART 2".`
-        : `CRITICAL COMPLETE 1-MINUTE FORMAT (~60 seconds total): Deliver the full arc in 13 to 16 punchy scenes (~58–64 seconds). Set partBreakAfter: false on every scene and cliffhangerFr/cliffhangerEn to "".`;
+        : `CRITICAL RETENTION FORMAT (~${totalTargetSec} seconds total): scene 1 opens with a 6-9 word hook ("hookTextFr"/"hookTextEn"), scene 2 asks an open question, a revelation lands every 7-10 seconds, then escalation, false calm, climax, payoff, and the final scene repeats the exact hook words to loop. Tag each scene "retentionRole". Set partBreakAfter: false on every scene and cliffhangerFr/cliffhangerEn to "".`;
 
     const systemInstruction = `You are the lead director and scriptwriter for viral 9:16 2.5D Stickman TikTok micro-documentaries (exact style of @alexi.yt1).
 Your job is to produce BOTH a native FRENCH version AND a native ENGLISH version simultaneously for the exact same visual storyboard!
 
 RULES:
-1. BILINGUAL PARITY: Every single scene MUST have punchy, natural, idiomatic French ("narrationFr", "beatLabelFr", "prop.primaryTextFr") AND punchy, natural, idiomatic English ("narrationEn", "beatLabelEn", "prop.primaryTextEn") of matching length (~10–17 words each).
+1. BILINGUAL PARITY: Every single scene MUST have punchy, natural, idiomatic French ("narrationFr", "beatLabelFr", "prop.primaryTextFr") AND punchy, natural, idiomatic English ("narrationEn", "beatLabelEn", "prop.primaryTextEn") calibrated to the word budget in the target length rule.
 2. TRENDING TIKTOK PACK: Generate scroll-stopping viral TikTok captions ("captionFr", "captionEn") and 8–10 genuinely trending TikTok hashtags ("hashtagsFr", "hashtagsEn") tailored to the story's niche + viral discovery tags (e.g. pourtoi, storytime, stickman, incroyable, culturegenerale in FR; fyp, viral, storytime, stickman, didyouknow, historyfacts in EN).
 3. ULTRA-THEMATIC VISUALS PER SCENE: For EVERY scene, write a vivid, specific "visualPrompt" describing the exact environment/objects mentioned in that scene's text (e.g. if the text talks about a submarine, medieval drawbridge, Egyptian tomb, Roman arena, gold vault, rocket launchpad, or lab microscope — describe THAT exact place in rich 3D cel-shaded cartoon detail, NO characters, NO text!) AND clean 2–4 word English "visualKeywords" for free photo lookup, plus fitting "ambientParticles" (dust, embers, rain, bubbles, sparks, snow, sunbeams, none).
 4. MATCHING COSTUMES & PROPS: Match character costumes/hats/poses closely to the story (e.g. knight + knight_helm + holding_sword, astronaut + astro_helmet, royal + crown, doctor + holding_flask, pirate, engineer, scientist, tycoon + holding_money).
@@ -1332,7 +1341,7 @@ app.post('/api/jobs', heavyApiLimiter, (req, res) => {
       ? req.body.languages.filter((l: unknown) => l === 'fr' || l === 'en')
       : ['fr', 'en'];
     const primaryLanguage = req.body?.primaryLanguage === 'en' ? 'en' : 'fr';
-    const format = req.body?.format === 'full60' ? 'full60' : targetMinutes > 1 ? 'series' : 'full60';
+    const format = req.body?.format === 'series' && targetMinutes > 1.25 ? 'series' : 'full60';
     const voice = VALID_VOICES.has(req.body?.voice) ? req.body.voice : 'Fenrir';
     const musicTrackId = typeof req.body?.musicTrackId === 'string' ? req.body.musicTrackId : 'hidden_agenda';
     const includeSubtitles = req.body?.includeSubtitles !== false;

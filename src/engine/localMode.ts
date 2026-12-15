@@ -10,6 +10,14 @@ import type {
   VisualStyle,
 } from '../types/story';
 import { normalizeCacheKey } from './performance';
+// Calibrage rétention : formats, débits vocaux et rôles narratifs.
+import {
+  countWords,
+  planRetention,
+  retentionRolesForSceneCount,
+  SPEECH_RATES_WORDS_PER_SEC,
+  type RetentionRole,
+} from './retention';
 
 // Découpe un texte en phrases propres, prêtes à devenir des narrations.
 export function splitPromptSentences(prompt: string): string[] {
@@ -104,39 +112,225 @@ export function buildLocalBible(synopsis: string, visualStyle: VisualStyle): Sto
   };
 }
 
-// Gabarits d'arc narratif : chaque scène avance l'histoire d'un pas.
-const BEATS_FR = [
-  (s: string) => `Tout commence avec ${s}, et personne ne s'attend à la suite.`,
-  (s: string) => `Au début, tout semble simple, presque trop simple.`,
-  (s: string) => `Puis un détail change tout, et le plan déraille.`,
-  (s: string) => `Notre héros doit choisir vite, sans filet de sécurité.`,
-  (s: string) => `La tension monte, chaque seconde compte double.`,
-  (s: string) => `Un obstacle énorme bloque la route, impossible de reculer.`,
-  (s: string) => `C'est là que l'idée géniale arrive, au pire moment.`,
-  (s: string) => `Tout s'accélère, et le résultat surprend tout le monde.`,
-  (s: string) => `La chute arrive enfin, nette, drôle et mémorable.`,
-  (s: string) => `Et voilà pourquoi ${s} reste gravé dans les mémoires.`,
-];
+// Structure de rétention locale : accroche courte, question ouverte,
+// révélations régulières, montée, chute, puis boucle sur l'accroche.
+// Chaque rôle a un texte cœur et une extension : on ajoute l'extension
+// seulement si le débit du moteur vocal demande plus de mots par scène,
+// pour atterrir dans la fourchette de durée annoncée à Djo.
 
-// Même arc en anglais, phrases courtes pensées pour la voix off.
-const BEATS_EN = [
-  (s: string) => `It all starts with ${s}, and nobody sees what comes next.`,
-  () => `At first, everything looks simple, almost too simple.`,
-  () => `Then one small detail changes everything, and the plan breaks.`,
-  () => `Our hero must choose fast, with no safety net at all.`,
-  () => `The tension rises, and every second counts twice.`,
-  () => `A huge obstacle blocks the road, with no way back.`,
-  () => `That is when the brilliant idea arrives, at the worst moment.`,
-  () => `Everything speeds up, and the result surprises everyone.`,
-  () => `The payoff finally lands, sharp, funny and memorable.`,
-  (s: string) => `And that is why ${s} sticks in everyone's memory.`,
-];
+interface RetentionBeat {
+  frCore: string;
+  frExt: string;
+  enCore: string;
+  enExt: string;
+  visual: string;
+  mood: string;
+}
 
-// Construit le storyboard local complet, scènes FR et EN alignées.
+// Construit l'accroche de 6 à 9 mots à partir du mot-clé du prompt.
+export function buildRetentionHook(keyword: string): { fr: string; en: string } {
+  const clean = (keyword || 'secret').replace(/[^a-zA-ZÀ-ÿ0-9-]/g, '') || 'secret';
+  // Article français correct devant voyelle ou h muet.
+  const article = /^[aeiouyhàâäéèêëîïôöùûü]/i.test(clean) ? 'Cet' : 'Ce';
+  return {
+    fr: `${article} ${clean} cachait un secret impossible`,
+    en: `This ${clean} hid an impossible secret`,
+  };
+}
+
+// Gabarits par rôle de rétention, révélations numérotées qui se succèdent.
+function retentionBeat(
+  role: RetentionRole,
+  revealIndex: number,
+  hook: { fr: string; en: string },
+  keyword: string,
+): RetentionBeat {
+  // Les révélations tournent sur quatre formulations pour ne pas se répéter.
+  const reveals: RetentionBeat[] = [
+    {
+      frCore: 'Premier détail troublant : quelque chose ne colle pas du tout ici.',
+      frExt: "Et ce n'est pas un hasard.",
+      enCore: 'First unsettling detail: something here does not add up at all.',
+      enExt: 'And it is no accident.',
+      visual: 'a glowing clue object oversized in the foreground, hero staring, tilted horizon',
+      mood: 'mysterious',
+    },
+    {
+      frCore: 'Deuxième révélation : le plan prévu était faux depuis le départ.',
+      frExt: 'Tout doit être repensé, vite.',
+      enCore: 'Second revelation: the original plan was wrong from the start.',
+      enExt: 'Everything must change, fast.',
+      visual: 'a map tearing in half, arrows pointing the wrong way, dramatic light',
+      mood: 'tense',
+    },
+    {
+      frCore: 'Troisième choc : la personne de confiance cachait le vrai secret.',
+      frExt: 'Le piège se referme doucement.',
+      enCore: 'Third shock: the trusted person was hiding the real secret.',
+      enExt: 'The trap is closing slowly.',
+      visual: 'a shadowy figure behind a door holding a glowing key, hero frozen',
+      mood: 'shocked',
+    },
+    {
+      frCore: 'Dernier indice : la solution était visible depuis la première seconde.',
+      frExt: "Personne ne l'avait vraiment regardée.",
+      enCore: 'Final clue: the solution was visible from the first second.',
+      enExt: 'Nobody had truly looked at it.',
+      visual: 'a bright beam of light revealing a hidden symbol on the wall',
+      mood: 'revelation',
+    },
+  ];
+  switch (role) {
+    case 'hook':
+      return {
+        frCore: `${hook.fr}. Et ce n'est que le début.`,
+        frExt: "Personne n'ose encore respirer.",
+        enCore: `${hook.en}. And that is only the beginning.`,
+        enExt: 'Nobody dares breathe yet.',
+        visual:
+          'surreal strange opening frame, giant glowing door floating above the ground, ' +
+          'tilted horizon, oversized key object, tiny hero looking up in shock',
+        mood: 'shocked',
+      };
+    case 'question':
+      return {
+        frCore: 'Mais comment est-ce possible, et qui a caché la vérité ici ?',
+        frExt: 'La réponse va tout changer.',
+        enCore: 'But how is that possible, and who hid the truth here?',
+        enExt: 'The answer changes everything.',
+        visual: 'hero scratching head under a huge glowing question-shaped shadow, no text',
+        mood: 'curious',
+      };
+    case 'setup':
+      return {
+        frCore: `Tout commence simplement, près de ${/^[aeiouyhàâäéèêëîïôöùûü]/i.test(keyword) ? 'cet' : 'ce'} ${keyword}, un jour ordinaire.`,
+        frExt: 'Rien ne laisse prévoir la suite.',
+        enCore: `It starts simply, near this ${keyword}, on an ordinary day.`,
+        enExt: 'Nothing hints at what follows.',
+        visual: 'calm ordinary place at sunrise, hero walking in unaware',
+        mood: 'calm',
+      };
+    case 'reveal':
+      return reveals[Math.min(revealIndex, reveals.length - 1)];
+    case 'obstacle':
+      return {
+        frCore: 'Soudain, un obstacle énorme bloque tout, et reculer devient impossible.',
+        frExt: 'Le temps presse vraiment maintenant.',
+        enCore: 'Suddenly, a huge obstacle blocks everything, and retreat becomes impossible.',
+        enExt: 'Time is running out now.',
+        visual: 'a massive wall rising in front of the hero, dust and dramatic shadows',
+        mood: 'tense',
+      };
+    case 'choice':
+      return {
+        frCore: 'Il faut choisir maintenant : risquer gros, ou tout perdre doucement.',
+        frExt: "Aucune option n'est sans danger.",
+        enCore: 'Now comes the choice: risk everything, or lose it all slowly.',
+        enExt: 'No option is truly safe.',
+        visual: 'two glowing paths splitting left and right, hero hesitating in the middle',
+        mood: 'dramatic',
+      };
+    case 'escalation':
+      return {
+        frCore: 'La tension explose, chaque seconde devient plus lourde que la précédente.',
+        frExt: 'Le moindre faux pas coûtera cher.',
+        enCore: 'Tension explodes, and every second feels heavier than the last.',
+        enExt: 'One wrong move costs everything.',
+        visual: 'speed lines, hero running, storm clouds gathering fast overhead',
+        mood: 'intense',
+      };
+    case 'false_calm':
+      return {
+        frCore: 'Pendant un instant, tout semble enfin réglé, presque trop facilement.',
+        frExt: "C'est exactement là que ça casse.",
+        enCore: 'For one moment, everything finally seems solved, almost too easily.',
+        enExt: 'That is exactly where it breaks.',
+        visual: 'peaceful golden light, hero smiling, a crack appearing in the ground',
+        mood: 'false_calm',
+      };
+    case 'climax':
+      return {
+        frCore: 'Alors le héros tente le geste impossible, devant tout le monde.',
+        frExt: 'Le silence devient assourdissant partout.',
+        enCore: 'Then the hero attempts the impossible move, in front of everyone.',
+        enExt: 'The silence becomes deafening everywhere.',
+        visual: 'hero leaping toward a glowing portal, crowd silhouettes watching',
+        mood: 'climax',
+      };
+    case 'payoff':
+      return {
+        frCore: 'Et là, la vérité éclate : tout avait un sens depuis le début.',
+        frExt: 'Tout le monde reste bouche bée.',
+        enCore: 'Then the truth explodes: everything made sense from the very beginning.',
+        enExt: 'Everyone is left speechless.',
+        visual: 'burst of golden light, confetti, hero triumphant with arms raised',
+        mood: 'triumphant',
+      };
+    case 'loop':
+    default:
+      return {
+        frCore: `${hook.fr}. Maintenant, tu sais pourquoi.`,
+        frExt: "Et l'histoire peut recommencer, encore plus fort.",
+        enCore: `${hook.en}. Now you know why.`,
+        enExt: 'And the story can start again.',
+        visual: 'same surreal glowing door as the opening frame, hero smiling at camera',
+        mood: 'triumphant',
+      };
+  }
+}
+
+// Petites queues de phrase pour ajuster finement le budget de mots
+// quand l'extension complète dépasserait la durée annoncée.
+const NARRATION_TAILS: Record<'fr' | 'en', string[][]> = {
+  fr: [
+    ['Écoute bien.', 'Regarde bien.', 'Retiens ça.'],
+    ['La suite compte.', 'Rien ne sera pareil.', 'Le pire arrive.'],
+    ['Regarde bien la suite.', 'Écoute bien la suite.', 'La vérité approche vite.'],
+    ['Et ce détail compte vraiment.', 'Et rien ne sera plus pareil.', 'La suite va tout changer.'],
+    ['Et ce détail va tout changer.', 'Et la vérité approche très vite.', 'Et le pire reste à venir.'],
+  ],
+  en: [
+    ['Listen closely.', 'Watch closely.', 'Remember this.'],
+    ['What follows matters.', 'Nothing stays the same.', 'The worst is coming.'],
+    ['Watch what follows.', 'Listen to what follows.', 'The truth is coming.'],
+    ['Watch what happens next.', 'And this detail matters.', 'Nothing will stay the same.'],
+    ['And this detail matters most.', 'And the truth is coming fast.', 'And the worst is still ahead.'],
+  ],
+};
+
+// Choisit cœur, cœur plus extension, ou cœur plus petite queue selon
+// le budget de mots visé, pour atterrir dans la fourchette annoncée.
+function fitNarration(
+  core: string,
+  ext: string,
+  targetWords: number,
+  language: 'fr' | 'en',
+  role: RetentionRole,
+): string {
+  // L'extension complète part si elle rapproche du budget sans le dépasser fort.
+  if (countWords(core) + countWords(ext) <= targetWords + 1) {
+    return `${core} ${ext}`;
+  }
+  // Sinon, une queue courte comble juste le déficit de mots restant.
+  const deficit = Math.round(targetWords - countWords(core));
+  if (deficit >= 2) {
+    const tails = NARRATION_TAILS[language][Math.min(deficit, 6) - 2];
+    // Queue choisie par rôle, pas par position : la version courte garde
+    // exactement les mêmes narrations partagées que la version longue.
+    const seed = [...role].reduce((total, char) => total + char.charCodeAt(0), 0);
+    return `${core} ${tails[seed % tails.length]}`;
+  }
+  return core;
+}
+
+// Construit le storyboard local de rétention, scènes FR et EN alignées,
+// calibré sur le débit du moteur vocal pour viser la durée annoncée.
 export function buildLocalStoryboard(params: {
   synopsis: string;
   targetMinutes: number;
   visualStyle: VisualStyle;
+  rateFr?: number;
+  rateEn?: number;
 }): {
   titleFr: string;
   titleEn: string;
@@ -144,58 +338,72 @@ export function buildLocalStoryboard(params: {
   scenes: StructuredScene[];
 } {
   const subject = extractSubject(params.synopsis);
-  const sentences = splitPromptSentences(params.synopsis);
-  const targetSec = Math.max(15, Math.round(params.targetMinutes * 60));
-  const sceneCount = Math.max(4, Math.min(40, Math.round(targetSec / 4.6)));
   const keywords = extractVisualKeywords(params.synopsis);
+  const keyword = keywords[0] || 'secret';
+  const hook = buildRetentionHook(keyword);
+  const targetSec = Math.max(20, Math.round(params.targetMinutes * 60));
+  const plan = planRetention({
+    targetSec,
+    rateFr: params.rateFr,
+    rateEn: params.rateEn,
+  });
+  const roles = retentionRolesForSceneCount(plan.sceneCount);
   const cameras = ['zoom_in', 'pan_right', 'dolly_push', 'pan_left', 'zoom_out'];
 
-  // Les phrases du prompt d'abord, les gabarits d'arc ensuite si besoin.
+  // Chaque rôle produit une scène ; les rôles partagés entre version longue
+  // et version courte gardent exactement le même texte, donc le cache voix
+  // et image réutilise les appels déjà faits.
   const scenes: StructuredScene[] = [];
   let runningTime = 0;
-  for (let index = 0; index < sceneCount; index++) {
-    const beatIndex = Math.min(
-      BEATS_FR.length - 1,
-      Math.floor((index / sceneCount) * BEATS_FR.length),
+  let revealIndex = 0;
+  roles.forEach((role, index) => {
+    const beat = retentionBeat(role, revealIndex, hook, keyword);
+    if (role === 'reveal') revealIndex += 1;
+    const narrationFr = fitNarration(beat.frCore, beat.frExt, plan.wordsPerSceneFr, 'fr', role);
+    const narrationEn = fitNarration(beat.enCore, beat.enExt, plan.wordsPerSceneEn, 'en', role);
+    // Durée estimée au débit du moteur, respiration comprise.
+    const rateFr = params.rateFr || SPEECH_RATES_WORDS_PER_SEC.default.fr;
+    const rateEn = params.rateEn || SPEECH_RATES_WORDS_PER_SEC.default.en;
+    const durationSec = Number(
+      (
+        Math.max(countWords(narrationFr) / rateFr, countWords(narrationEn) / rateEn) + 0.35
+      ).toFixed(2),
     );
-    const fromPrompt = sentences[index];
-    const narrationFr = fromPrompt
-      ? `${fromPrompt.charAt(0).toUpperCase()}${fromPrompt.slice(1)}.`
-      : BEATS_FR[beatIndex](subject);
-    const narrationEn = BEATS_EN[beatIndex](subject);
-    const words = Math.max(narrationFr.split(/\s+/).length, narrationEn.split(/\s+/).length);
-    const durationSec = Number(Math.max(3.2, Math.min(6.5, words / 2.65)).toFixed(2));
 
     scenes.push({
       sceneId: `scene_${String(index + 1).padStart(3, '0')}`,
       sceneNumber: index + 1,
-      chapterNumber: Math.floor(runningTime / 60) + 1,
+      chapterNumber: 1,
       startTime: Number(runningTime.toFixed(2)),
       durationSec,
       narrationFr,
       narrationEn,
-      visualDescription: `Stickman scene about ${subject}, beat ${index + 1}`,
+      visualDescription: `Stickman retention scene (${role}) about ${subject}: ${beat.visual}`,
       requiredElements: keywords.slice(0, 3),
       forbiddenElements: ['text overlay', 'watermark'],
       characters: ['character_001'],
       locationId: 'location_001',
       objects: keywords,
-      mood: index === sceneCount - 1 ? 'triumphant' : 'dynamic',
-      cameraShot: 'Medium shot',
+      mood: beat.mood,
+      cameraShot: index === 0 ? 'Extreme wide surreal shot' : 'Medium shot',
       cameraMovement: cameras[index % cameras.length],
       lighting: 'Bright contrasted light',
       imagePrompt:
-        `Vertical 9:16 stylized stickman cartoon scene about ${subject}, ` +
-        `beat ${index + 1} of ${sceneCount}, bold shapes, rich gradient sky, ` +
+        `Vertical 9:16 stylized stickman cartoon scene, retention beat ${role}, ` +
+        `${beat.visual}, story about ${subject}, bold shapes, rich gradient sky, ` +
         `layered background, expressive stickman hero, no text, no watermark`,
       animationPrompt: 'Smooth cinematic camera move, character reacts with energy',
       transition: 'whip_pan',
-      soundEffects: ['whoosh'],
+      soundEffects: [role === 'reveal' || role === 'payoff' ? 'dramatic_hit' : 'whoosh'],
       subtitleTextFr: narrationFr,
       subtitleTextEn: narrationEn,
+      // L'accroche ne vit que sur la première scène, en très gros à l'écran.
+      hookTextFr: index === 0 ? hook.fr : undefined,
+      hookTextEn: index === 0 ? hook.en : undefined,
+      retentionRole: role,
     });
     runningTime += durationSec;
-  }
+  });
 
   const title = subject.charAt(0).toUpperCase() + subject.slice(1, 60);
   return { titleFr: title, titleEn: title, musicStyle: 'dramatic_pulse', scenes };
@@ -288,6 +496,8 @@ export function buildProceduralSceneSvg(params: {
   narration?: string;
   sceneIndex?: number;
   includeStickman?: boolean;
+  // Première seconde : décor étrange et intrigant pour arrêter le scroll.
+  hook?: boolean;
 }): string {
   const key = normalizeCacheKey(`${params.prompt} ${params.narration || ''}`);
   const rand = seededRandom(`${key}|${params.sceneIndex || 0}`);
@@ -322,6 +532,19 @@ export function buildProceduralSceneSvg(params: {
   for (let i = 0; i < 36; i++) {
     particles += `<circle cx="${Math.round(rand() * 720)}" cy="${Math.round(rand() * 760)}" r="${(1.5 + rand() * 2.5).toFixed(1)}" fill="#FFFFFF" opacity="${(0.25 + rand() * 0.6).toFixed(2)}"/>`;
   }
+
+  // Première image étrange : porte lumineuse géante flottante, anneau
+  // incliné et ombre démesurée, pour créer une question immédiate.
+  const hookShapes = params.hook
+    ? `<g transform="rotate(-6 360 520)">
+        <rect x="235" y="215" width="250" height="560" rx="125" fill="#0B0F1A" opacity="0.88"/>
+        <rect x="262" y="242" width="196" height="506" rx="98" fill="#FFC24D"/>
+        <rect x="292" y="272" width="136" height="446" rx="68" fill="#FFF3C4"/>
+        <circle cx="425" cy="505" r="17" fill="#0B0F1A"/>
+      </g>
+      <ellipse cx="360" cy="835" rx="265" ry="42" fill="#000000" opacity="0.42"/>
+      <circle cx="360" cy="520" r="330" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-dasharray="28 22" opacity="0.55"/>`
+    : '';
 
   // Héros stickman expressif, seulement quand le décor sert d'image finale.
   const stickman = params.includeStickman
@@ -359,6 +582,7 @@ export function buildProceduralSceneSvg(params: {
   ${nearShapes}
   <rect x="0" y="1060" width="720" height="220" fill="${palette.ground}"/>
   <ellipse cx="360" cy="1075" rx="430" ry="46" fill="#FFFFFF" opacity="0.08"/>
+  ${hookShapes}
   ${stickman}
 </svg>`;
 }
@@ -398,6 +622,9 @@ export function buildLocalDualStoryboardRaw(params: {
       beatLabelEn: `Shot ${index + 1}`,
       narrationFr: scene.narrationFr,
       narrationEn: scene.narrationEn,
+      hookTextFr: scene.hookTextFr || '',
+      hookTextEn: scene.hookTextEn || '',
+      retentionRole: scene.retentionRole || '',
       visualPrompt: scene.imagePrompt,
       visualKeywords: scene.objects.join(' '),
       ambientParticles: 'dust',

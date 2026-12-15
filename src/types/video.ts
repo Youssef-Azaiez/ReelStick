@@ -270,6 +270,11 @@ export interface VideoScene {
   speechEndSec?: number;
   speechEnvelope?: number[];
   wordTimestamps?: WordTimestamp[];
+  // Accroche courte affichée en très gros sur la première seconde.
+  hookTextFr?: string;
+  hookTextEn?: string;
+  // Rôle de rétention de la scène : accroche, révélation, chute, boucle...
+  retentionRole?: string;
   /** Dual-language synchronized scene content (FR + EN) */
   localized?: Partial<Record<VideoLanguage, LocalizedSceneContent>>;
 }

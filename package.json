@@ -10,11 +10,12 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/test-create-defaults.ts && tsx scripts/test-voice-sync.ts && tsx scripts/test-no-gemini.ts && tsx scripts/test-v2.ts",
+    "test": "tsx scripts/test-create-defaults.ts && tsx scripts/test-voice-sync.ts && tsx scripts/test-retention.ts && tsx scripts/test-no-gemini.ts && tsx scripts/test-v2.ts",
     "demo": "tsx scripts/demo-local.ts",
     "bench": "tsx scripts/bench-pipeline.ts",
     "demo:sans-gemini": "tsx scripts/demo-sans-gemini.ts",
-    "proof:sans-gemini": "tsx scripts/proof-sans-gemini-fr-en.ts"
+    "proof:sans-gemini": "tsx scripts/proof-sans-gemini-fr-en.ts",
+    "proof:retention": "tsx scripts/proof-retention.ts"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

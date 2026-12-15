@@ -299,10 +299,37 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,DejaVu Sans,68,&H00FFFFFF&,${accentBgr},&H00111116&,&HB0000000&,1,0,0,0,100,100,0,0,1,6,2,2,80,80,360,1
+Style: Hook,DejaVu Sans,78,&H00FFFFFF&,${accentBgr},&H00111116&,&HB0000000&,1,0,0,0,100,100,0,0,1,8,3,8,70,70,150,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
+
+  // Accroche de première seconde en très gros, en haut de l'image,
+  // pendant que la voix prononce les premiers mots de l'histoire.
+  const hookLines: string[] = [];
+  const firstScene = scenes[0]?.scene;
+  const hookText = (
+    language === 'fr' ? firstScene?.hookTextFr : firstScene?.hookTextEn
+  )?.trim();
+  if (hookText) {
+    const hookWords = hookText.replace(/[{}]/g, '').split(/\s+/);
+    // Lignes courtes : l'accroche reste entière dans l'image, jamais coupée.
+    const wrapped: string[] = [];
+    for (const word of hookWords) {
+      const last = wrapped[wrapped.length - 1];
+      if (last && `${last} ${word}`.length <= 16) {
+        wrapped[wrapped.length - 1] = `${last} ${word}`;
+      } else {
+        wrapped.push(word);
+      }
+    }
+    const hookFormatted = wrapped.join('\\N');
+    const hookEnd = Math.min(2.4, scenes[0].durationSec);
+    hookLines.push(
+      `Dialogue: 1,${fmtAss(0)},${fmtAss(hookEnd)},Hook,,0,0,0,,${hookFormatted.toUpperCase()}`,
+    );
+  }
 
   const lines = cues.map((cue) => {
     const escapedWords = cue.words.map((w) => {
@@ -320,5 +347,5 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return `Dialogue: 0,${fmtAss(cue.startSec)},${fmtAss(cue.endSec)},Default,,0,0,0,,${formattedText}`;
   });
 
-  return header + lines.join('\n') + '\n';
+  return header + [...hookLines, ...lines].join('\n') + '\n';
 }

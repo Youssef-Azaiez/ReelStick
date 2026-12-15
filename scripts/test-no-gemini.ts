@@ -101,8 +101,10 @@ process.env.CLOUDFLARE_ACCOUNT_ID = 'a'.repeat(32);
 process.env.CLOUDFLARE_API_TOKEN = 'jeton-test-fictif';
 const enChain = getVoiceProviderChain('en').map((provider) => provider.id);
 check(
-  'voix EN sans Gemini via Cloudflare en premier',
-  enChain[0] === 'cloudflare_aura_en' && !enChain.includes('gemini_tts'),
+  'voix EN sans Gemini via ElevenLabs en premier, Cloudflare en secours',
+  enChain[0] === 'elevenlabs_tts' &&
+    enChain.includes('cloudflare_aura_en') &&
+    !enChain.includes('gemini_tts'),
 );
 delete process.env.ELEVENLABS_API_KEY;
 delete process.env.CLOUDFLARE_ACCOUNT_ID;

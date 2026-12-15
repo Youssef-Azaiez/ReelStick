@@ -1046,11 +1046,8 @@ export default function App() {
 
   // V2 Main Async Job Launcher (12-step resumable pipeline)
   const handleStartV2Job = async () => {
-    if (visualStyle === 'stickman_2_5d') {
-      setActiveSection('studio');
-      void handleGenerateFullVideo();
-      return;
-    }
+    // Tous les styles, stickman compris, passent par le job complet :
+    // format rétention, voix synchronisée et export MP4 vérifié.
 
     stopPlayback();
     setErrorMessage(null);
@@ -1071,7 +1068,8 @@ export default function App() {
           // Repli job : français seul, jamais les deux langues en surprise.
           languages: langs.length > 0 ? langs : ['fr'],
           primaryLanguage: language,
-          format: targetMinutes > 1 || format === 'series' ? 'series' : 'full60',
+          // Le format rétention 61-75 s reste une vidéo complète, pas une série.
+          format: targetMinutes > 1.25 && format === 'series' ? 'series' : 'full60',
           voice,
           musicTrackId,
           includeSubtitles: showSubtitles,

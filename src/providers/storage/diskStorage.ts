@@ -148,6 +148,22 @@ export function findCachedAssetByHash(
   return null;
 }
 
+// Cache partagé entre projets : un visuel ou une narration déjà produits
+// pour la même histoire ne sont jamais régénérés, version courte comprise.
+export function findCachedAssetByHashAnyProject(
+  kind: MediaAssetKind,
+  promptHash: string,
+): MediaAssetRecord | null {
+  const index = readAssetIndex();
+  for (const record of Object.values(index)) {
+    if (record.kind === kind && record.promptHash === promptHash) {
+      const abs = getAssetFilePath(record);
+      if (abs && fs.existsSync(abs)) return record;
+    }
+  }
+  return null;
+}
+
 export function getMediaAsset(assetId: string): MediaAssetRecord | null {
   const safeId = sanitizeId(assetId, '');
   if (!safeId) return null;

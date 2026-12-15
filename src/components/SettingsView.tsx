@@ -585,6 +585,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
+      {/* État ElevenLabs en français simple, sans jamais afficher de clé. */}
+      {(() => {
+        const eleven = providers.find((provider) => provider.id === 'elevenlabs_tts');
+        const local = providers.find((provider) => provider.id === 'local_tts');
+        return (
+          <div className="bg-white dark:bg-[#131722] border border-slate-200 dark:border-white/8 rounded-2xl p-6 space-y-2">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Voix ElevenLabs
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {eleven?.configured
+                ? 'ElevenLabs : clé détectée. Premier choix de voix en français et en anglais, voix locale Piper en secours automatique.'
+                : 'ElevenLabs : clé non détectée. La voix locale Piper prend le relais automatiquement, sans blocage.'}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Pour l’activer : crée ta clé sur ElevenLabs, mets-la toi-même dans le fichier
+              .env côté serveur à la ligne ELEVENLABS_API_KEY, jamais dans le chat, puis
+              relance l’app et génère. {local?.configured
+                ? 'Voix locale Piper détectée : secours prêt.'
+                : 'Voix locale Piper non détectée sur cette machine.'}
+            </p>
+          </div>
+        );
+      })()}
+
       {/* Read-only Server Provider Diagnostics (ZERO API Key Input Forms!) */}
       <div className="bg-white dark:bg-[#131722] border border-slate-200 dark:border-white/8 rounded-2xl p-6 space-y-4">
         <div>

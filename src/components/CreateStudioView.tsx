@@ -17,6 +17,8 @@ import { CostEstimateSummary } from '../types/jobs';
 import { CostMode, VisualStyle } from '../types/story';
 import { VideoLanguage, VoiceName } from '../types/video';
 import { CREATE_PROMPT_PLACEHOLDER, formatGenerationSummary } from './createDefaults';
+// Formats de rétention : TikTok 61-75 s par défaut, court 35-50 s en option.
+import { RETENTION_FORMATS, retentionFormatForTargetMinutes } from '../engine/retention';
 
 interface CreateStudioViewProps {
   synopsis: string;
@@ -214,17 +216,47 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
           </div>
         </div>
 
-        {/* 2. Duration Selector */}
+        {/* 2. Format de rétention : TikTok 61-75 s par défaut, court en option. */}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2.5">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              Durée souhaitée
+              Format de la vidéo
             </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              Format vertical TikTok 9:16 · {targetMinutes > 1 ? `~${Math.ceil(targetMinutes)} chapitres de 1 min` : 'Vidéo complète'}
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Histoire construite pour retenir jusqu'à la chute
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 gap-2.5">
+            {[RETENTION_FORMATS.tiktok, RETENTION_FORMATS.short].map((format) => {
+              const active =
+                !customMinutesMode &&
+                retentionFormatForTargetMinutes(targetMinutes)?.id === format.id;
+              return (
+                <button
+                  key={format.id}
+                  type="button"
+                  onClick={() => {
+                    setCustomMinutesMode(false);
+                    onChangeTargetMinutes(format.targetMinutes);
+                  }}
+                  className={`px-4 py-3.5 rounded-2xl border text-left transition-all ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                      : 'bg-white dark:bg-[#0B0D12] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
+                  }`}
+                >
+                  <span className="block text-sm font-bold">{format.label}</span>
+                  <span className={`block text-[11px] mt-0.5 ${active ? 'opacity-75' : 'text-slate-500 dark:text-slate-400'}`}>
+                    {format.id === 'tiktok'
+                      ? 'Plus d’une minute : format principal TikTok'
+                      : 'Version courte Shorts et Reels'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {/* Autres durées : accessibles mais jamais le choix par défaut. */}
+          <div className="flex flex-wrap items-center gap-2 mt-2.5">
             {DURATION_PRESETS.map((m) => {
               const active = !customMinutesMode && targetMinutes === m;
               return (
@@ -235,10 +267,10 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
                     setCustomMinutesMode(false);
                     onChangeTargetMinutes(m);
                   }}
-                  className={`px-4 py-2 text-xs font-semibold rounded-xl border transition-all font-mono tabular-nums ${
+                  className={`px-3 py-1.5 text-[11px] font-semibold rounded-xl border transition-all font-mono tabular-nums ${
                     active
                       ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                      : 'bg-white dark:bg-[#0B0D12] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
+                      : 'bg-white dark:bg-[#0B0D12] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
                   }`}
                 >
                   {m < 1 ? '30 s' : `${m} min`}
@@ -248,10 +280,10 @@ export const CreateStudioView: React.FC<CreateStudioViewProps> = ({
             <button
               type="button"
               onClick={() => setCustomMinutesMode(true)}
-              className={`px-4 py-2 text-xs font-semibold rounded-xl border transition-all ${
+              className={`px-3 py-1.5 text-[11px] font-semibold rounded-xl border transition-all ${
                 customMinutesMode
                   ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                  : 'bg-white dark:bg-[#0B0D12] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
+                  : 'bg-white dark:bg-[#0B0D12] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/25'
               }`}
             >
               Personnalisée

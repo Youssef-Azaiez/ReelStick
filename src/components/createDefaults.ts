@@ -1,8 +1,15 @@
-// Réglages de départ du parcours Créer : une seule vidéo courte en français,
-// pour qu'aucune génération coûteuse ne parte sans un choix explicite.
+// Réglages de départ du parcours Créer : une seule vidéo française au
+// format rétention TikTok 61-75 s, pour dépasser la minute monétisable
+// sans jamais générer deux vidéos ni un coût en surprise.
+import {
+  RETENTION_FORMATS,
+  retentionFormatForTargetMinutes,
+} from '../engine/retention';
+
 export const DEFAULT_CREATE_SETTINGS = {
   prompt: '',
-  targetMinutes: 0.5,
+  // Format principal de rétention : 61 à 75 secondes, centre 68 s.
+  targetMinutes: RETENTION_FORMATS.tiktok.targetMinutes,
   includeFr: true,
   includeEn: false,
 } as const;
@@ -12,7 +19,12 @@ export const CREATE_PROMPT_PLACEHOLDER =
   'Ex. : un horloger découvre un passage secret sous une gare…';
 
 // Formate une durée en minutes vers un libellé court lisible sur mobile.
+// Les formats de rétention affichent leur fourchette annoncée, pas un
+// chiffre unique que la voix réelle pourrait démentir de quelques secondes.
 export function formatTargetDuration(targetMinutes: number): string {
+  // Fourchette de rétention quand la durée cible est un format connu.
+  const retention = retentionFormatForTargetMinutes(targetMinutes);
+  if (retention) return retention.rangeLabel;
   // Les durées sous la minute s'affichent directement en secondes.
   if (targetMinutes < 1) {
     return `${Math.round(targetMinutes * 60)} s`;

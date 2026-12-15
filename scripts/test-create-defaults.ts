@@ -20,10 +20,10 @@ function check(name: string, run: () => void): void {
 
 console.log('[TEST CRÉER] Réglages par défaut et récapitulatif...');
 
-// Le démarrage ne doit produire qu'une vidéo courte en français, prompt vide.
-check('défauts : prompt vide, Français seul, 30 secondes', () => {
+// Le démarrage produit une vidéo française au format rétention 61-75 s.
+check('défauts : prompt vide, Français seul, TikTok 61-75 s', () => {
   assert.equal(DEFAULT_CREATE_SETTINGS.prompt, '');
-  assert.equal(DEFAULT_CREATE_SETTINGS.targetMinutes, 0.5);
+  assert.equal(DEFAULT_CREATE_SETTINGS.targetMinutes, 68 / 60);
   assert.equal(DEFAULT_CREATE_SETTINGS.includeFr, true);
   assert.equal(DEFAULT_CREATE_SETTINGS.includeEn, false);
 });
@@ -35,15 +35,15 @@ check('placeholder court et distinct du prompt', () => {
   assert.notEqual(CREATE_PROMPT_PLACEHOLDER, DEFAULT_CREATE_SETTINGS.prompt);
 });
 
-// Le récapitulatif par défaut annonce exactement une vidéo française de 30 s.
-check('récapitulatif par défaut : 1 vidéo · Français · 30 s', () => {
+// Le récapitulatif par défaut annonce la fourchette de rétention.
+check('récapitulatif par défaut : 1 vidéo · Français · 61-75 s', () => {
   assert.equal(
     formatGenerationSummary(
       DEFAULT_CREATE_SETTINGS.includeFr,
       DEFAULT_CREATE_SETTINGS.includeEn,
       DEFAULT_CREATE_SETTINGS.targetMinutes,
     ),
-    '1 vidéo · Français · 30 s',
+    '1 vidéo · Français · 61-75 s',
   );
 });
 
@@ -63,6 +63,11 @@ check('récapitulatif deux langues explicites', () => {
 // Sans langue, aucun nombre de vidéos n'est promis.
 check('récapitulatif sans langue', () => {
   assert.equal(formatGenerationSummary(false, false, 0.5), 'Choisis une langue · 30 s');
+});
+
+// Le format court annonce sa fourchette 35-50 s dans le récapitulatif.
+check('récapitulatif format court 35-50 s', () => {
+  assert.equal(formatGenerationSummary(true, false, 42 / 60), '1 vidéo · Français · 35-50 s');
 });
 
 // Les durées personnalisées restent exactes dans le récapitulatif.

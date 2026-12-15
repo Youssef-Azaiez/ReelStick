@@ -3,6 +3,7 @@ import fs from 'fs';
 import {
   computePromptHash,
   findCachedAssetByHash,
+  findCachedAssetByHashAnyProject,
   getAssetFilePath,
   listGenerationJobs,
   loadGenerationJob,
@@ -55,6 +56,8 @@ import {
 } from './performance';
 // Décors procéduraux locaux : jamais d'écran vide sans fournisseur d'images.
 import { buildProceduralSceneSvg } from './localMode';
+// Débit du moteur vocal principal, pour calibrer le script de rétention.
+import { speechRateForProvider } from './retention';
 // Message clair quand aucune voix n'est disponible pour la langue.
 import { missingVoiceMessage } from '../providers/voices/localVoiceProvider';
 
@@ -109,6 +112,8 @@ function saveProceduralSceneImage(params: {
     narration: params.scene.narration,
     sceneIndex: params.sceneIndex,
     includeStickman: true,
+    // Première seconde : décor étrange qui arrête le scroll.
+    hook: params.sceneIndex === 0,
   });
   const asset = saveMediaAsset({
     projectId: params.projectId,
@@ -310,6 +315,10 @@ function mapStructuredToVideoScenes(
       visualKeywords: sc.objects.slice(0, 3).join(' '),
       ambientParticles: 'dust',
       partBreakAfter: isChapterEnd,
+      // Accroche première seconde et rôle de rétention conservés jusqu'à l'export.
+      hookTextFr: sc.hookTextFr,
+      hookTextEn: sc.hookTextEn,
+      retentionRole: sc.retentionRole,
       localized: {
         fr: {
           beatLabel: beatFr,
@@ -351,6 +360,9 @@ function toStructuredScene(scene: VideoScene, index: number): StructuredScene {
     soundEffects: [scene.sfx || 'whoosh'],
     subtitleTextFr: scene.localized?.fr?.narration || scene.narration,
     subtitleTextEn: scene.localized?.en?.narration || scene.narration,
+    hookTextFr: scene.hookTextFr,
+    hookTextEn: scene.hookTextEn,
+    retentionRole: scene.retentionRole,
   };
 }
 
@@ -367,7 +379,8 @@ export function startGenerationJob(input: CreateJobInput): {
   const languages: ('fr' | 'en')[] =
     Array.isArray(input.languages) && input.languages.length > 0 ? input.languages : ['fr', 'en'];
   const primaryLanguage: VideoLanguage = input.primaryLanguage || languages[0] || 'fr';
-  const format = input.format || (targetMinutes > 1 ? 'series' : 'full60');
+  // Le format rétention 61-75 s reste une vidéo complète, pas une série.
+  const format = input.format === 'series' && targetMinutes > 1.25 ? 'series' : 'full60';
   const includeSubtitles = input.includeSubtitles !== false;
 
   // Prevent accidental double-click / duplicate job launches within 10 seconds
@@ -551,7 +564,7 @@ export async function runJobPipeline(jobId: string): Promise<void> {
         startedAt: Date.now(),
         detail: `Calibration de l’arc narratif (${job.targetMinutes} min)...`,
       });
-      const totalChapters = Math.max(1, Math.ceil(job.targetMinutes));
+      const totalChapters = job.targetMinutes <= 1.25 ? 1 : Math.ceil(job.targetMinutes);
       job = updateStep(job, 'writing_narrative', {
         status: 'completed',
         completedItems: 1,
@@ -659,6 +672,10 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
         bible: project.storyBible!,
         targetMinutes: job.targetMinutes,
         isSeries: project.format === 'series',
+        // Calibrage sur le moteur vocal principal de chaque langue :
+        // ElevenLabs narrant plus lentement que Piper, le script s'adapte.
+        rateFr: speechRateForProvider(getVoiceProviderChain('fr')[0]?.id, 'fr'),
+        rateEn: speechRateForProvider(getVoiceProviderChain('en')[0]?.id, 'en'),
       });
       const scenes = mapStructuredToVideoScenes(
         sb.scenes,
@@ -731,7 +748,8 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
         async (group) => {
           const first = group[0];
           const promptHash = hashOf(first.scene);
-          const cached = findCachedAssetByHash(project.id, 'scene_image', promptHash);
+          // Cache partagé entre projets : la version courte réutilise les visuels déjà produits.
+          const cached = findCachedAssetByHashAnyProject('scene_image', promptHash);
           let assetId: string;
           let url: string;
           let provider: string;
@@ -1117,8 +1135,9 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
 
       await mapWithConcurrency(groups, voiceConcurrency, async (group) => {
         const first = group[0];
-        const hash = computePromptHash(`tts|${lang}|${project.voice}|${first.text}`);
-        const cached = findCachedAssetByHash(project.id, 'voice_audio', hash);
+        const hash = computePromptHash(`tts|${chain[0].id}|${lang}|${project.voice}|${first.text}`);
+        // Cache partagé entre projets : même narration, même moteur, zéro nouvel appel.
+        const cached = findCachedAssetByHashAnyProject('voice_audio', hash);
         let audioBuffer: Buffer;
         let assetId: string;
         let audioUrl: string;
@@ -1267,7 +1286,7 @@ Accessories: ${char.accessories.join(', ') || 'none'}. Distinctive features: ${c
           titleEn: project.localizedMeta?.en?.title || project.title,
           synopsis: project.sourceStory,
           analysis: project.storyAnalysis,
-          totalChapters: Math.max(1, Math.ceil(job.targetMinutes)),
+          totalChapters: job.targetMinutes <= 1.25 ? 1 : Math.ceil(job.targetMinutes),
         }).then(
           (pack) => ({ pack, error: null as Error | null }),
           (error: unknown) => ({
