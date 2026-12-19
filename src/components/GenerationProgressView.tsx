@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { FinalMp4ExportMeta, GenerationJob, GenerationStepKey } from '../types/jobs';
 import { VideoProject } from '../types/video';
+import { countWords, retentionFormatForTargetMinutes } from '../engine/retention';
+import { evaluatePublicationReadiness } from '../engine/publicationReadiness';
 
 interface GenerationProgressViewProps {
   job: GenerationJob;
@@ -92,6 +94,28 @@ export const GenerationProgressView: React.FC<GenerationProgressViewProps> = ({
   const hasVerifiedVideo = Boolean(job.status === 'completed' && activeExport?.verifiedByFfprobe);
 
   const activePack = project?.publicationPack?.[activeLang];
+
+  // Verdict « prêt à publier » : mesuré sur l'export réel, publication manuelle.
+  const readiness = useMemo(() => {
+    if (!activeExport || !project) return null;
+    // Format de rétention déduit de la durée cible, TikTok par défaut.
+    const format = retentionFormatForTargetMinutes(project.targetMinutes);
+    // Accroche de la première scène dans la langue affichée.
+    const hookText =
+      activeLang === 'fr' ? project.scenes[0]?.hookTextFr : project.scenes[0]?.hookTextEn;
+    return evaluatePublicationReadiness({
+      formatId: format?.id || 'tiktok',
+      durationSec: activeExport.durationSec,
+      width: activeExport.width,
+      height: activeExport.height,
+      fps: activeExport.fps,
+      verifiedByFfprobe: activeExport.verifiedByFfprobe,
+      includeSubtitles: activeExport.includeSubtitles,
+      hasPublicationPack: Boolean(activePack?.title?.trim() && activePack?.description?.trim() && activePack?.thematicHashtags?.length),
+      hookWordCount: hookText ? countWords(hookText) : 0,
+      hasLoop: project.scenes[project.scenes.length - 1]?.retentionRole === 'loop',
+    });
+  }, [activeExport, activeLang, activePack, project]);
 
   const handleCopyTikTokPack = () => {
     if (!activePack) return;
@@ -245,6 +269,39 @@ export const GenerationProgressView: React.FC<GenerationProgressViewProps> = ({
                   </p>
                   <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-words">
                     {activePack.thematicHashtags.map((t) => `#${t.replace(/^#/, '')}`).join(' ')}
+                  </p>
+                </div>
+              )}
+
+              {/* Verdict prêt à publier : bloqueurs nommés, publication manuelle */}
+              {readiness && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0B0D12] border border-slate-200/80 dark:border-white/8 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      {readiness.ready
+                        ? `Prêt à publier — ${readiness.formatLabel}`
+                        : `Pas encore prêt — ${readiness.formatLabel}`}
+                    </span>
+                    <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+                      {readiness.score}/100
+                    </span>
+                  </div>
+                  <ul className="space-y-1">
+                    {readiness.checks.map((check) => (
+                      <li key={check.id} className="flex items-start gap-1.5 text-[11px]">
+                        {check.ok ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5 shrink-0 text-[#FF4D3D]" />
+                        )}
+                        <span className="text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold">{check.label}</span> — {check.detail}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Contrôle local avant publication manuelle : rien n’est publié automatiquement.
                   </p>
                 </div>
               )}
