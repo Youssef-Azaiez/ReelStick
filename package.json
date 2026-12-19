@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/test-create-defaults.ts && tsx scripts/test-voice-sync.ts && tsx scripts/test-retention.ts && tsx scripts/test-no-gemini.ts && tsx scripts/test-v2.ts",
+    "test": "tsx scripts/test-create-defaults.ts && tsx scripts/test-voice-sync.ts && tsx scripts/test-retention.ts && tsx scripts/test-publication-readiness.ts && tsx scripts/test-no-gemini.ts && tsx scripts/test-v2.ts",
     "demo": "tsx scripts/demo-local.ts",
     "bench": "tsx scripts/bench-pipeline.ts",
     "demo:sans-gemini": "tsx scripts/demo-sans-gemini.ts",
